@@ -21,7 +21,7 @@ def test_read_endpoints_and_config(api_client: TestClient) -> None:
     cfg_res = api_client.get("/api/config")
     assert cfg_res.status_code == 200
     cfg = cfg_res.json()
-    assert cfg["policy_wording_file"] == "policy_wording_short_optimized.md"
+    assert cfg["policy_wording_file"] == "policy_wording.md"
     assert cfg["claims_manual_file"] == "claims_manual.md"
 
     claims_res = api_client.get("/api/claims")
@@ -94,8 +94,8 @@ def test_document_sections_and_search(api_client: TestClient) -> None:
     wording_secs = api_client.get("/api/documents/policy_wording/sections")
     assert wording_secs.status_code == 200
     w_titles = [s["title"] for s in wording_secs.json()]
-    assert "Limits" in w_titles
-    assert "Baggage" in w_titles
+    assert "1. Your plan" in w_titles
+    assert "5. Baggage and Personal Effects" in w_titles
 
     manual_secs = api_client.get("/api/documents/claims_manual/sections")
     assert manual_secs.status_code == 200

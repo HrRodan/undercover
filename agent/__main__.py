@@ -4,6 +4,7 @@ import argparse
 import sys
 
 from agent import main
+from agent.tracing import flush_traces
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -33,10 +34,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main_cli(argv: list[str] | None = None) -> int:
     """Execute the CLI command and print the agent's summary."""
     args = parse_args(argv)
-    if args.claim:
-        output = main.run(args.claim, f"{args.thread}-{args.claim}")
-    else:
-        output = main.run_queue(thread_id=args.thread, cap=args.cap)
+    try:
+        if args.claim:
+            output = main.run(args.claim, f"{args.thread}-{args.claim}")
+        else:
+            output = main.run_queue(thread_id=args.thread, cap=args.cap)
+    finally:
+        flush_traces()
     print(output)
     return 0
 

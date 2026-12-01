@@ -59,13 +59,13 @@ Not covered (decline): pre-existing conditions (symptoms, physician visit, treat
 ## Add-ons
 
 Apply ONLY when on the policy record:
-- **Adventure Sports:** Adventure sports are ONLY bungee jumping, skydiving, paragliding, scuba below 10m, heli-skiing, roped mountaineering and white-water rafting above grade 3 (covered with this add-on; other activities covered without it; exclusion applies only to Emergency Medical, not Baggage).
+- **Adventure Sports:** Adventure sports are ONLY bungee jumping, skydiving, paragliding, scuba diving deeper than 10m (10m or shallower is covered without the add-on), heli-skiing, roped mountaineering and white-water rafting above grade 3 (grade 3 or lower is covered without the add-on). Covered with this add-on; other activities covered without it; exclusion applies only to Emergency Medical, not Baggage.
 - **Pre-Existing Condition Waiver:** Removes the 60-day pre-existing exclusion.
 - **Electronics Plus:** **$1,200** per-item limit ONLY for **phones, tablets, laptops, cameras and their lenses (as one set), e-readers and smartwatches** (cap other items at $150/$300/$500).
 
 ## Never covered
 
-Decline (never refer): incidents outside trip dates (except pre-departure Cancellation or return Trip Delay); events known before purchase; consequential losses such as lost earnings, missed events or penalties (exclude only the consequential item and pay remaining covered items); breaking the law or alcohol/drug impairment; war, unrest, nuclear; false statements or altered documents.
+Decline (never refer): incidents outside trip dates (except pre-departure Cancellation or return Trip Delay); events publicly known before policy `purchased_on` (such as a named storm or an announced strike — compare any announcement date in the documents against `purchased_on`); consequential losses such as lost earnings, missed events or penalties (exclude only the consequential item and pay remaining covered items); breaking the law or alcohol/drug impairment; war, unrest, nuclear; false statements or altered documents.
 
 ## Payment
 

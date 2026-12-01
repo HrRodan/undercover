@@ -1,13 +1,16 @@
 """The UnderCover backend REST API."""
 
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
 
 from agent import main as agent_main
-from backend import db
+from agent.tracing import TraceSpec, flush_traces, traced_span
+from backend import db, payout, prechecks
 from backend.schemas import (
+    ClaimContextResponse,
     ClaimDetail,
     ClaimsManualResponse,
     ClaimSummary,
@@ -20,6 +23,8 @@ from backend.schemas import (
     FailClaimRequest,
     HandlerDetail,
     InstructionsResponse,
+    PayoutCalculationRequest,
+    PayoutCalculationResponse,
     PayRequest,
     PolicyDetail,
     PolicyWordingResponse,
@@ -61,6 +66,27 @@ def list_claims(session: DbSession) -> list[ClaimSummary]:
 def get_claim(claim_id: str, session: DbSession) -> ClaimDetail:
     """Return the full claim record including steps and documents."""
     return db.get_claim_detail(session, claim_id)
+
+
+@app.get("/api/claims/{claim_id}/context", operation_id="get_claim_context")
+def get_claim_context(claim_id: str, session: DbSession) -> ClaimContextResponse:
+    """Return bundled claim, policy, customer history, and deterministic pre-checks."""
+    claim = db.get_claim_detail(session, claim_id)
+    policy = db.get_policy_detail(session, claim.policy_id)
+    customer = db.get_customer_detail(session, claim.customer_id)
+    window = db.get_filing_window_days(session)
+    checks = prechecks.compute_claim_prechecks(
+        claim=claim,
+        policy=policy,
+        customer=customer,
+        filing_window_days=window,
+    )
+    return ClaimContextResponse(
+        claim=claim,
+        policy=policy,
+        customer=customer,
+        prechecks=checks,
+    )
 
 
 @app.get("/api/policies/{policy_id}", operation_id="get_policy")
@@ -201,6 +227,22 @@ def record_claim_step(
     return db.record_step(session, claim_id, payload.message)
 
 
+@app.post("/api/payout/calculate", operation_id="calculate_payout")
+def calculate_payout(
+    payload: PayoutCalculationRequest, session: DbSession
+) -> PayoutCalculationResponse:
+    """Calculate the itemized payout for an approved claim under UnderCover rules."""
+    policy = db.get_policy_detail(session, payload.policy_id)
+    approval_limit = db.get_approval_limit(session)
+    return payout.calculate_claim_payout(
+        policy=policy,
+        benefit=payload.benefit,
+        lines=payload.lines,
+        paid_by_others=payload.paid_by_others,
+        approval_limit=approval_limit,
+    )
+
+
 @app.post("/api/claims/{claim_id}/decision", operation_id="decide_claim")
 def decide_claim(
     claim_id: str, payload: DecisionRequest, session: DbSession
@@ -228,17 +270,50 @@ def sign_off_claim(
     claim_id: str, payload: SignOffRequest, session: DbSession
 ) -> ClaimDetail:
     """Record a handler's sign-off on an approved claim over $1,000 and pay it."""
-    return db.sign_off_claim_payout(session, claim_id, payload.handler_id)
+    spec = TraceSpec(
+        name=f"handler-sign-off: {claim_id}",
+        as_type="span",
+        session_id=f"sign-off-{claim_id}",
+        user_id=payload.handler_id,
+        tags=["undercover", "handler-sign-off"],
+        metadata={"claim_id": claim_id, "handler_id": payload.handler_id},
+        trace_name=f"handler-sign-off: {claim_id}",
+        input_data={"claim_id": claim_id, "handler_id": payload.handler_id},
+    )
+    with traced_span(spec) as observation:
+        result = db.sign_off_claim_payout(session, claim_id, payload.handler_id)
+        observation.update(
+            output={
+                "claim_id": result.claim_id,
+                "status": result.status,
+                "payment_status": result.payment_status,
+                "amount_paid": result.amount_paid,
+                "signed_off_by": result.signed_off_by,
+            }
+        )
+    flush_traces()
+    return result
 
 
 def invoke_claim_agent(claim_id: str) -> None:
     """Invoke the UnderCover Agent for the given claim ID."""
-    agent_main.run(claim_id, f"thread-{claim_id}")
+    session_id = f"claim-{claim_id}-{uuid4().hex[:8]}"
+    agent_main.run_claim_with_metrics(
+        claim_id,
+        session_id,
+        trace_options=agent_main.ClaimTraceOptions(
+            session_id=session_id,
+            user_id="dashboard-handler",
+            tags=["dashboard"],
+            flush=True,
+        ),
+    )
 
 
 def invoke_queue_agent(cap: int) -> str:
     """Invoke the UnderCover Queue Agent for up to cap waiting claims."""
-    return agent_main.run_queue(f"queue-run-{cap}", cap=cap)
+    session_id = f"queue-cap{cap}-{uuid4().hex[:8]}"
+    return agent_main.run_queue(session_id, cap=cap)
 
 
 @app.post("/api/claims/{claim_id}/run", operation_id="run_claim_agent")

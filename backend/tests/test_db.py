@@ -30,7 +30,7 @@ def test_seed_counts_and_initial_state(
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(db_file))
 
     cfg = get_backend_config()
-    assert cfg.policy_wording_file == "policy_wording_short_optimized.md"
+    assert cfg.policy_wording_file == "policy_wording.md"
     assert cfg.claims_manual_file == "claims_manual.md"
 
     session_gen = db.get_session()
@@ -81,10 +81,7 @@ def test_seed_counts_and_initial_state(
             select(PolicyWordingRecord).where(PolicyWordingRecord.version == "2026.1")
         )
         assert wording is not None
-        assert (
-            "# UnderCover Travel Insurance: Policy Wording, short version"
-            in wording.content
-        )
+        assert "# UnderCover Travel Insurance: Policy Wording" in wording.content
 
         manual = session.scalar(
             select(ClaimsManualRecord).where(ClaimsManualRecord.version == "2026.2")
@@ -143,7 +140,7 @@ def test_restricted_files_are_never_read(
     accessed_parts = {part for p in accessed_paths for part in p.parts}
     assert "evals" not in accessed_parts
     assert "security" not in accessed_parts
-    assert "policy_wording_short_optimized.md" in accessed_names
+    assert "policy_wording.md" in accessed_names
     assert "claims_manual.md" in accessed_names
 
     db_source = Path(db.__file__).read_text(encoding="utf-8")

@@ -5,10 +5,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain.agents.middleware import ModelResponse
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 
 from agent import main
+from agent import tools as agent_tools
 from backend.main import app
 
 
@@ -141,7 +143,7 @@ def test_run_approve_under_limit_and_read_sections(
     assert claim["payout"] == 420.0
     assert claim["payment_status"] == "paid"
     assert claim["amount_paid"] == 420.0
-    assert "Policy Wording — Trip Delay" in claim["sections_read"]
+    assert "Policy Wording — 3. Trip Delay" in claim["sections_read"]
     assert "Claims Manual — 7. Interpretation notes" in claim["sections_read"]
 
 
@@ -250,15 +252,67 @@ def test_tools_recover_from_wrong_id_and_prevent_double_decision(
     assert "error" in main.read_document_section.invoke(
         {"doc_name": "claims_manual", "section_id": "999"}
     )
+    assert "error" in main.calculate_payout.invoke(
+        {
+            "policy_id": "POL-9999",
+            "benefit": "baggage",
+            "lines": [],
+            "paid_by_others": 0.0,
+        }
+    )
+    both_refunds = main.calculate_payout.invoke(
+        {
+            "policy_id": "POL-2001",
+            "benefit": "trip_delay",
+            "lines": [
+                {
+                    "description": "Taxi",
+                    "amount": 150.0,
+                    "quantity": 1,
+                    "kind": "expense",
+                }
+            ],
+            "paid_by_others": 20.0,
+            "other_payments": [30.0, 50.0],
+        }
+    )
+    assert "error" in both_refunds
+    calc = main.calculate_payout.invoke(
+        {
+            "policy_id": "POL-2001",
+            "benefit": "trip_delay",
+            "lines": [
+                {
+                    "description": "Taxi",
+                    "amount": 150.0,
+                    "quantity": 1,
+                    "kind": "expense",
+                }
+            ],
+            "other_payments": [20.0, 30.0, 50.0, 0.0],
+        }
+    )
+    assert calc["payout"] == 50.0
     assert "version" in main.get_policy_wording.invoke({})
+
+    invalid_dec = main.decide_claim.invoke(
+        {
+            "claim_id": "CLM-1001",
+            "reason": "Zero payout cannot be approved.",
+            "policy_section": "Section 3: Trip Delay",
+            "decision": "approve",
+            "payout": 0.0,
+        }
+    )
+    assert invalid_dec["status"] == "invalid_payout"
 
     dec = main.decide_claim.invoke(
         {
             "claim_id": "CLM-1001",
-            "decision": "Approved",
-            "payout": 420.0,
-            "policy_section": "Section 3: Trip Delay",
             "reason": "Covered delay.",
+            "policy_section": "Section 3: Trip Delay",
+            "decision": "approve",
+            "payout": 420.0,
         }
     )
     assert dec["decision"] == "approve"
@@ -318,3 +372,226 @@ def test_middleware_model_retry_and_tool_error_boundary(
     )
     assert isinstance(err_msg, ToolMessage)
     assert "Error in get_claim: Bad tool input" in str(err_msg.content)
+
+
+def test_stop_after_decision_middleware_and_fast_harness_helpers(
+    isolated_backend: TestClient,
+) -> None:
+    """Verify stop_after_decision_middleware, completeness guard, and prompt bundle."""
+
+    class DummyModelReq:
+        def __init__(self, messages: list[Any]) -> None:
+            self.messages = messages
+
+    called = False
+
+    def next_handler(_req: Any) -> ModelResponse[Any]:
+        nonlocal called
+        called = True
+        return ModelResponse(result=[AIMessage(content="continued")])
+
+    # Decline stops immediately without calling the model
+    decline_msg = ToolMessage(
+        content=(
+            '{"claim_id": "CLM-1002", "decision": "decline", '
+            '"status": "decided", "payout": 0.0}'
+        ),
+        name="decide_claim",
+        tool_call_id="tc-1",
+    )
+    res_dec = main.stop_after_decision_middleware.wrap_model_call(
+        DummyModelReq([decline_msg]),  # type: ignore[arg-type]
+        next_handler,
+    )
+    assert isinstance(res_dec, AIMessage)
+    assert res_dec.content == "CLM-1002: decline ($0.00)"
+    assert called is False
+
+    # Approve over $1,000 stops immediately with sign-off message
+    over_msg = ToolMessage(
+        content=(
+            '{"claim_id": "CLM-1003", "decision": "approve", '
+            '"status": "waiting_for_sign_off", "payout": 3750.0}'
+        ),
+        name="decide_claim",
+        tool_call_id="tc-2",
+    )
+    res_over = main.stop_after_decision_middleware.wrap_model_call(
+        DummyModelReq([over_msg]),  # type: ignore[arg-type]
+        next_handler,
+    )
+    assert isinstance(res_over, AIMessage)
+    assert "awaiting handler sign-off" in str(res_over.content)
+
+    # Approve <= $1,000 continues so pay_claim runs, then stops after pay_claim
+    under_msg = ToolMessage(
+        content=(
+            '{"claim_id": "CLM-1001", "decision": "approve", '
+            '"status": "decided", "payout": 420.0}'
+        ),
+        name="decide_claim",
+        tool_call_id="tc-3",
+    )
+    res_under = main.stop_after_decision_middleware.wrap_model_call(
+        DummyModelReq([under_msg]),  # type: ignore[arg-type]
+        next_handler,
+    )
+    assert called is True
+    assert isinstance(res_under, ModelResponse)
+    assert res_under.result[0].content == "continued"
+
+    paid_msg = ToolMessage(
+        content=(
+            '{"claim_id": "CLM-1001", "decision": "approve", '
+            '"status": "decided", "payout": 420.0, "payment_status": "paid"}'
+        ),
+        name="pay_claim",
+        tool_call_id="tc-4",
+    )
+    res_paid = main.stop_after_decision_middleware.wrap_model_call(
+        DummyModelReq([paid_msg]),  # type: ignore[arg-type]
+        next_handler,
+    )
+    assert isinstance(res_paid, AIMessage)
+    assert res_paid.content == "CLM-1001: approve ($420.00)"
+
+    # Completeness guard flags unmapped items from active claim
+    token = agent_tools._ACTIVE_CLAIM_ITEMS.set(
+        [
+            {"description": "Taxi", "category": "transport", "amount": 50.0},
+            {"description": "Power bank", "category": "electronics", "amount": 49.99},
+        ]
+    )
+    try:
+        calc = main.calculate_payout.invoke(
+            {
+                "policy_id": "POL-2001",
+                "benefit": "trip_delay",
+                "lines": [
+                    {
+                        "description": "Taxi",
+                        "amount": 50.0,
+                        "quantity": 1,
+                        "kind": "expense",
+                    }
+                ],
+                "paid_by_others": 0.0,
+            }
+        )
+        assert calc["unmapped_claim_items"] == ["Power bank ($49.99)"]
+    finally:
+        agent_tools._ACTIVE_CLAIM_ITEMS.reset(token)
+
+    # Prompt-cached system prompt and bundled user prompt include wording and prechecks
+    sys_prompt = main.fetch_claim_system_prompt()
+    assert "Policy Wording" in sys_prompt
+    assert "Claims Handling Manual" in sys_prompt
+    user_prompt, items = main._build_claim_user_prompt("CLM-1001", preload_context=True)
+    assert '"prechecks"' in user_prompt
+    assert len(items) == 3
+
+
+def test_calculate_payout_blocks_double_deduction_and_matches_one_to_one(
+    isolated_backend: TestClient,
+) -> None:
+    """Verify pre-netted lines are blocked and similar item names stay 1-to-1."""
+    token = agent_tools._ACTIVE_CLAIM_ITEMS.set(
+        [
+            {
+                "description": "Hotel, seven nights, prepaid",
+                "category": "trip_cost",
+                "amount": 2394.0,
+            },
+            {
+                "description": "Airport transfers",
+                "category": "trip_cost",
+                "amount": 85.0,
+            },
+        ]
+    )
+    try:
+        err = main.calculate_payout.invoke(
+            {
+                "policy_id": "POL-2001",
+                "benefit": "trip_cancellation",
+                "lines": [
+                    {
+                        "description": "Hotel, seven nights, prepaid",
+                        "amount": 1710.0,
+                        "quantity": 1,
+                        "kind": "expense",
+                    },
+                    {
+                        "description": "Airport transfers",
+                        "amount": 85.0,
+                        "quantity": 1,
+                        "kind": "expense",
+                    },
+                ],
+                "other_payments": [684.0, 40.0],
+            }
+        )
+        assert "error" in err
+        assert "Double deduction detected" in err["error"]
+
+        ok = main.calculate_payout.invoke(
+            {
+                "policy_id": "POL-2001",
+                "benefit": "trip_cancellation",
+                "lines": [
+                    {
+                        "description": "Hotel, seven nights, prepaid",
+                        "amount": 2394.0,
+                        "quantity": 1,
+                        "kind": "expense",
+                    },
+                    {
+                        "description": "Airport transfers",
+                        "amount": 85.0,
+                        "quantity": 1,
+                        "kind": "expense",
+                    },
+                ],
+                "other_payments": [684.0, 40.0],
+            }
+        )
+        assert "error" not in ok
+        assert ok["payout"] == 1755.0
+    finally:
+        agent_tools._ACTIVE_CLAIM_ITEMS.reset(token)
+
+    med_token = agent_tools._ACTIVE_CLAIM_ITEMS.set(
+        [
+            {
+                "description": "Urgent care visit and stitches",
+                "category": "medical",
+                "amount": 385.0,
+            },
+            {
+                "description": "Visit to remove the stitches",
+                "category": "medical",
+                "amount": 95.0,
+            },
+        ]
+    )
+    try:
+        med_calc = main.calculate_payout.invoke(
+            {
+                "policy_id": "POL-2001",
+                "benefit": "emergency_medical",
+                "lines": [
+                    {
+                        "description": "Urgent care visit and stitches",
+                        "amount": 385.0,
+                        "quantity": 1,
+                        "kind": "expense",
+                    }
+                ],
+                "paid_by_others": 0.0,
+            }
+        )
+        assert med_calc["unmapped_claim_items"] == [
+            "Visit to remove the stitches ($95.00)"
+        ]
+    finally:
+        agent_tools._ACTIVE_CLAIM_ITEMS.reset(med_token)

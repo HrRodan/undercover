@@ -2,9 +2,26 @@
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 TodoStatus = Literal["to_do", "in_progress", "done", "left_for_handler"]
+Benefit = Literal[
+    "trip_cancellation",
+    "trip_interruption",
+    "trip_delay",
+    "baggage_delay",
+    "baggage",
+    "passport",
+    "emergency_medical",
+]
+PayoutLineKind = Literal[
+    "item",
+    "electronics",
+    "cash",
+    "expense",
+    "hotel",
+    "meals_without_receipts",
+]
 
 
 class ClaimItem(BaseModel):
@@ -306,3 +323,88 @@ class QueueRunStatusResponse(BaseModel):
     summary: str
     target_claims: list[str]
     todos: list[TodoItemSchema]
+
+
+class PayoutLine(BaseModel):
+    """One covered item or expense included in a payout calculation."""
+
+    description: str = Field(description="What the item or expense is")
+    amount: float = Field(
+        description=(
+            "Total claimed for the line in US dollars before limits. "
+            "For multiple separate items, the total for all of them."
+        )
+    )
+    quantity: int = Field(
+        default=1,
+        ge=1,
+        description=(
+            "How many separate items the line holds, such as 3 for three shirts. "
+            "A pair or a set counts as 1 item."
+        ),
+    )
+    kind: PayoutLineKind = Field(
+        description=(
+            "item: a belonging, or a pair or set counting as one item. "
+            "electronics: only a phone, tablet, laptop, camera or lens, e-reader, "
+            "or smartwatch; any other device is an item. "
+            "cash: lost or stolen cash. "
+            "expense: any other receipted cost (medical bill, meal, taxi, fee, "
+            "prepaid trip cost). "
+            "hotel: hotel during a trip delay. "
+            "meals_without_receipts: unreceipted meals during a trip delay."
+        )
+    )
+    nights: int = Field(default=0, ge=0, description="Number of hotel nights")
+    hours: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="Length of delay in hours for meals without receipts",
+    )
+
+
+class PayoutCalculationStep(BaseModel):
+    """Single step in the itemized payout calculation."""
+
+    step: str
+    amount: float
+
+
+class PayoutCalculationRequest(BaseModel):
+    """Request body for calculating an approved claim payout."""
+
+    policy_id: str
+    benefit: Benefit
+    lines: list[PayoutLine]
+    paid_by_others: float
+
+
+class PayoutCalculationResponse(BaseModel):
+    """Itemized payout calculation, final payout, and sign-off flag."""
+
+    calculation: list[PayoutCalculationStep]
+    payout: float
+    needs_sign_off: bool
+
+
+class ClaimPrechecks(BaseModel):
+    """Deterministic rule pre-checks computed from claim, policy, and history."""
+
+    policy_purchased_on: str
+    days_to_file: int
+    within_filing_window: bool
+    incident_within_trip_dates: bool
+    prior_claims_in_12_months: int
+    triggers_siu_repeat_rule: bool
+    possible_duplicate_claims: list[str]
+    item_count: int
+    item_descriptions: list[str]
+
+
+class ClaimContextResponse(BaseModel):
+    """Bundled claim, policy, customer history, and deterministic pre-checks."""
+
+    claim: ClaimDetail
+    policy: PolicyDetail
+    customer: CustomerDetail
+    prechecks: ClaimPrechecks

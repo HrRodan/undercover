@@ -8,7 +8,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = ROOT_DIR / "data"
 DEFAULT_DB_PATH = ROOT_DIR / "undercover.db"
 
-DEFAULT_POLICY_WORDING_FILE = "policy_wording_short_optimized.md"
+DEFAULT_POLICY_WORDING_FILE = "policy_wording.md"
 DEFAULT_CLAIMS_MANUAL_FILE = "claims_manual.md"
 DEFAULT_CLAIMS_FILE = "claims.json"
 DEFAULT_POLICIES_FILE = "policies.json"

@@ -228,3 +228,9 @@ def get_approval_limit(session: Session) -> float:
     """Return the payout threshold above which handler sign-off is required."""
     company = session.scalar(select(CompanyRecord).where(CompanyRecord.id == 1))
     return company.payout_approval_limit if company is not None else 1000.0
+
+
+def get_filing_window_days(session: Session) -> int:
+    """Return the configured claim filing window in days."""
+    company = session.scalar(select(CompanyRecord).where(CompanyRecord.id == 1))
+    return company.claim_filing_window_days if company is not None else 90
