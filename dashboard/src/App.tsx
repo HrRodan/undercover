@@ -67,6 +67,35 @@ function storeHandlerId(handlerId: string): void {
   }
 }
 
+async function fetchInitialDashboardBundle() {
+  const [
+    claimsData,
+    handlersData,
+    instructionsData,
+    wordingDoc,
+    inboxData,
+    paymentsData,
+    statusData,
+  ] = await Promise.all([
+    fetchClaims(),
+    fetchHandlers(),
+    fetchInstructions(),
+    fetchPolicyWording(),
+    fetchInboxItems().catch(() => [] as HandlerInboxItem[]),
+    fetchPayments().catch(() => [] as PaymentDetail[]),
+    fetchAgentStatus().catch(() => DEFAULT_AGENT_STATUS),
+  ]);
+  return {
+    claimsData,
+    handlersData,
+    instructionsData,
+    wordingDoc,
+    inboxData,
+    paymentsData,
+    statusData,
+  };
+}
+
 function useDashboardData() {
   const [claims, setClaims] = useState<ClaimSummary[]>([]);
   const [inboxItems, setInboxItems] = useState<HandlerInboxItem[]>([]);
@@ -174,57 +203,56 @@ function useDashboardData() {
 
   useEffect(() => {
     const initialStoredHandler = readStoredHandlerId();
-    void Promise.all([
-      fetchClaims(),
-      fetchHandlers(),
-      fetchInstructions(),
-      fetchPolicyWording(),
-      fetchInboxItems().catch(() => [] as HandlerInboxItem[]),
-      fetchPayments().catch(() => [] as PaymentDetail[]),
-      fetchAgentStatus().catch(() => DEFAULT_AGENT_STATUS),
-    ])
-      .then(
-        async ([
-          claimsData,
-          handlersData,
-          instructionsData,
-          wordingDoc,
-          inboxData,
-          paymentsData,
-          statusData,
-        ]) => {
-          setClaims(claimsData);
-          setHandlers(handlersData);
-          setInstructions(instructionsData);
-          setWording(wordingDoc);
-          setInboxItems(inboxData);
-          setPayments(paymentsData);
-          setAgentStatus(statusData);
+    let cancelled = false;
+    let retryTimer: number | null = null;
+
+    const boot = (): void => {
+      void fetchInitialDashboardBundle()
+        .then(async (bundle) => {
+          if (cancelled) return;
+          setErrorMessage(null);
+          setClaims(bundle.claimsData);
+          setHandlers(bundle.handlersData);
+          setInstructions(bundle.instructionsData);
+          setWording(bundle.wordingDoc);
+          setInboxItems(bundle.inboxData);
+          setPayments(bundle.paymentsData);
+          setAgentStatus(bundle.statusData);
           void fetchClaimsManual()
             .then(setManual)
             .catch(() => null);
 
-          if (handlersData.length > 0) {
-            const validStored = handlersData.some(
+          if (bundle.handlersData.length > 0) {
+            const validStored = bundle.handlersData.some(
               (h) => h.handler_id === initialStoredHandler,
             );
             if (!validStored) {
-              const fallback = handlersData[0].handler_id;
+              const fallback = bundle.handlersData[0].handler_id;
               setActiveHandlerId(fallback);
               storeHandlerId(fallback);
             }
           }
-          if (claimsData.length > 0) {
-            const firstId = claimsData[0].claim_id;
+          if (bundle.claimsData.length > 0) {
+            const firstId = bundle.claimsData[0].claim_id;
             selectedClaimIdRef.current = firstId;
             setSelectedClaimId(firstId);
             await loadSelectedClaimBundle(firstId);
           }
-        },
-      )
-      .catch(() => {
-        setErrorMessage("Backend unavailable");
-      });
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setErrorMessage("Connecting to backend...");
+          retryTimer = window.setTimeout(boot, 1500);
+        });
+    };
+
+    boot();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+    };
   }, [loadSelectedClaimBundle]);
 
   const hasLiveWork =
