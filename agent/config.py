@@ -66,11 +66,11 @@ def _resolve_langfuse_enabled() -> bool:
 def _resolve_reasoning(
     env_var: str, default_effort: str, explicit_model_override: str | None
 ) -> str | None:
-    """Resolve reasoning effort, allowing none when a custom model overrides."""
+    """Resolve reasoning effort; 'none' disables reasoning, ''/'default' omits it."""
     raw = os.getenv(env_var)
     if raw is not None:
         cleaned = raw.strip().lower()
-        return None if cleaned in ("", "none") else cleaned
+        return None if cleaned in ("", "default") else cleaned
     if explicit_model_override:
         return None
     return default_effort

@@ -111,9 +111,19 @@ def load_eval_split(
             easy_p + hard_p,
             easy_cu + hard_cu,
         )
+    elif split == "all":
+        easy_c, easy_d, easy_p, easy_cu = load_eval_split("held_out", data_dir)
+        hard_c, hard_d, hard_p, hard_cu = load_eval_split("harder", data_dir)
+        eh_c, eh_d, eh_p, eh_cu = load_eval_split("even_harder", data_dir)
+        return (
+            easy_c + hard_c + eh_c,
+            {**easy_d, **hard_d, **eh_d},
+            easy_p + hard_p + eh_p,
+            easy_cu + hard_cu + eh_cu,
+        )
     else:
         split_dir = data_dir / "evals" / split
-        tier = "hard" if "hard" in split else split
+        tier = "hard" if split == "harder" else split
         claims = _tag_tier(_load_json_list(split_dir / "claims.json"), tier)
         decisions_list = _load_json_list(split_dir / "decisions.json")
         policies = _load_json_list(split_dir / "policies.json")

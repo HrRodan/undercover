@@ -1,11 +1,13 @@
 """API tests for the UnderCover backend."""
 
+from datetime import date
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend import main as backend_main
+from backend import prechecks as backend_prechecks
 from backend.main import app
 
 
@@ -351,3 +353,26 @@ def test_run_claim_and_queue_endpoints(
     reset_res = api_client.post("/api/claims/reset")
     assert reset_res.status_code == 200
     assert reset_res.json()[0]["status"] == "waiting"
+
+
+def test_prechecks_trip_timing_handles_cancellation_and_return_delay() -> None:
+    """Verify pre-departure cancellations and return delays are marked valid."""
+    departs = date(2026, 8, 21)
+    returns = date(2026, 8, 28)
+
+    ok_cancel, note_cancel = backend_prechecks._evaluate_trip_timing(
+        "trip_cancellation", date(2026, 8, 19), departs, returns
+    )
+    assert ok_cancel is True
+    assert "Pre-departure" in note_cancel
+
+    ok_delay, note_delay = backend_prechecks._evaluate_trip_timing(
+        "trip_delay", date(2026, 8, 29), departs, returns
+    )
+    assert ok_delay is True
+    assert "Return-journey" in note_delay
+
+    ok_baggage, _ = backend_prechecks._evaluate_trip_timing(
+        "baggage", date(2026, 8, 19), departs, returns
+    )
+    assert ok_baggage is False

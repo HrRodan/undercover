@@ -69,9 +69,12 @@ CLAIM_INSTRUCTIONS = "\n".join(
         "   - If `prechecks.possible_duplicate_claims` is non-empty (same "
         "incident date & claim type already filed) -> `refer` to SIU (`0.0`).",
         "   - Compare police/carrier report contents against `claim.items` and "
-        "story: if an expensive claimed item is missing from the police report, "
-        "or a post-incident receipt predates the incident or has the wrong "
-        "location, or docs are altered -> `refer` to SIU (`0.0`). Note: "
+        "story: if an expensive claimed item is missing from the police report "
+        "on an otherwise covered claim, or a post-incident receipt predates "
+        "the incident or has the wrong location, or docs are altered -> "
+        "`refer` to SIU (`0.0`). Apply clear policy exclusions (such as "
+        "unattended belongings on a beach while swimming or in a car outside "
+        "a locked trunk/glove box) with `decline` rather than referring. Note: "
         "original purchase receipts for stolen/lost belongings and advance "
         "bookings (such as prepaid event or conference registrations) naturally "
         "predate the incident—exclude consequential losses rather than "
@@ -79,6 +82,10 @@ CLAIM_INSTRUCTIONS = "\n".join(
         "(e.g., sketchbook) is NOT a conflict—pay the receipted physical value "
         "and exclude the artwork/data.",
         "2. **Timing, Deadlines & Exclusions:**",
+        "   - **Trip dates (`prechecks.trip_timing_note`):** Pre-departure "
+        "`trip_cancellation` naturally occurs before `departs_on` (valid under "
+        "Policy §2, NOT excluded by §9); return `trip_delay` continues past "
+        "`returns_on` until home (Policy §3 / Manual §7).",
         "   - **Known events (`Never covered`):** Compare any storm naming "
         "date or strike announcement date in the documents against "
         "`prechecks.policy_purchased_on`. If publicly known before purchase -> "
@@ -86,17 +93,22 @@ CLAIM_INSTRUCTIONS = "\n".join(
         "   - **24-hour police report (Baggage theft):** Compute the exact "
         "hours between the theft date/time and police report date/time. If "
         "> 24 hours (or never reported) -> `decline`.",
-        "   - **Covered reasons & thresholds:** Family member is strictly "
-        "spouse/partner, child, parent, sibling, grandparent, or grandchild "
-        "(cousins/friends are NOT covered -> `decline`). Adventure sports "
-        "apply ONLY to listed thresholds (scuba deeper than 10m; white-water "
-        "rafting above grade 3 — 9m scuba and grade 3 rafting are covered "
-        "without the add-on). Check trip dates, filing window (<= 90 days), "
-        "waiting periods, and 60-day pre-existing look-back.",
+        "   - **Covered reasons & thresholds:** Trip Delay covers ONLY "
+        "mechanical/crew problem, canceled service, severe weather, or strike "
+        "(decline any other cause, even if the delay exceeds the waiting "
+        "period). Family member is strictly spouse/partner, child, parent, "
+        "sibling, grandparent, or grandchild (cousins/friends are NOT covered "
+        "-> `decline`). Adventure sports apply ONLY to listed thresholds "
+        "(scuba deeper than 10m; white-water rafting above grade 3 — 9m scuba "
+        "and grade 3 rafting are covered without the add-on). Check trip "
+        "dates, filing window (<= 90 days), waiting periods, and 60-day "
+        "pre-existing look-back.",
         "3. **Required Documents (Manual §5):**",
         "   - Missing required document -> `refer` with a document request. "
         "For Trip Delay, the carrier letter MUST explicitly state the cause of "
-        "the delay (times alone without cause -> `refer`).",
+        "the delay (times alone without cause -> `refer`). Personal accidental "
+        "loss (not in carrier custody) needs only a short incident note/letter "
+        "(no carrier baggage report).",
         "   - For Cancellation/Interruption, supplier cancellation/refund "
         "letters confirming amounts paid and refunded count as proof of "
         "payment (and a non-refundable booking receipt + medical/weather proof "

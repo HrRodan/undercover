@@ -394,6 +394,7 @@ class ClaimPrechecks(BaseModel):
     days_to_file: int
     within_filing_window: bool
     incident_within_trip_dates: bool
+    trip_timing_note: str
     prior_claims_in_12_months: int
     triggers_siu_repeat_rule: bool
     possible_duplicate_claims: list[str]

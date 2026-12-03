@@ -159,6 +159,10 @@ def test_found_fact_evaluator_and_format_helpers() -> None:
         is False
     )
     assert eval_metrics.found_fact({"retrieved": ""}, {"needs": []}) is None
+    assert (
+        eval_metrics.found_fact({"retrieved": ""}, {"needs": ["manual", "history"]})
+        is None
+    )
 
     evals_out = eval_metrics.score_claim_item(
         output={

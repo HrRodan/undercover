@@ -239,6 +239,8 @@ def test_model_configuration_and_reasoning_efforts(
     monkeypatch.setenv("QUEUE_REASONING_EFFORT", "high")
     assert main.model("queue").reasoning_effort == "high"
     monkeypatch.setenv("QUEUE_REASONING_EFFORT", "none")
+    assert main.model("queue").reasoning_effort == "none"
+    monkeypatch.setenv("QUEUE_REASONING_EFFORT", "default")
     assert main.model("queue").reasoning_effort is None
 
 

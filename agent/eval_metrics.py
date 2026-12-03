@@ -65,13 +65,21 @@ def mistake_category(answer: dict[str, Any], expected: dict[str, Any]) -> str:
     return "needless_referral"
 
 
+_INTERNAL_NEEDS: frozenset[str] = frozenset({"manual", "history", "policy", "wording"})
+
+
 def found_fact(answer: dict[str, Any], expected: dict[str, Any]) -> bool | None:
     """Return whether qdrant-find retrieved every required external fact, or None."""
     needs = expected.get("needs")
     if not needs or not isinstance(needs, list):
         return None
+    external_needs = [
+        str(fact) for fact in needs if str(fact).strip().lower() not in _INTERNAL_NEEDS
+    ]
+    if not external_needs:
+        return None
     retrieved = str(answer.get("retrieved") or "")
-    return all(str(fact) in retrieved for fact in needs)
+    return all(fact in retrieved for fact in external_needs)
 
 
 def build_score_rows(item_results: list[Any]) -> list[dict[str, Any]]:
