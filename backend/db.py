@@ -68,6 +68,7 @@ from backend.seed import (
 DATA_DIR = DEFAULT_DATA_DIR
 
 _ENGINES: dict[str, Engine] = {}
+_INITIALIZED_ENGINES: set[Engine] = set()
 _INIT_LOCK = threading.Lock()
 _WRITE_LOCK = threading.RLock()
 _MAX_ATTEMPTS_BEFORE_HANDLER = 2
@@ -126,7 +127,7 @@ def get_engine() -> Engine:
                     cfg.database_url,
                     pool_size=cfg.db_pool_size,
                     max_overflow=0,
-                    pool_pre_ping=True,
+                    pool_recycle=300,
                     connect_args={
                         "options": f"-c search_path={cfg.database_schema}",
                     },
@@ -192,10 +193,14 @@ def clear_langgraph_checkpoints(
 
 
 def init_db(engine: Engine | None = None) -> None:
-    """Create database tables and seed initial operational data if empty."""
+    """Create database tables and seed initial operational data once per engine."""
     target_engine = engine or get_engine()
+    if target_engine in _INITIALIZED_ENGINES:
+        return
     cfg = get_backend_config()
     with _INIT_LOCK:
+        if target_engine in _INITIALIZED_ENGINES:
+            return
         if _is_postgres_engine(target_engine):
             _ensure_postgres_schema(target_engine, cfg.database_schema)
         if _schema_needs_upgrade(target_engine):
@@ -205,10 +210,12 @@ def init_db(engine: Engine | None = None) -> None:
             existing = session.scalar(
                 select(CompanyRecord).where(CompanyRecord.id == 1)
             )
-            if existing is not None:
-                return
-            seed_all(session)
-            session.commit()
+            if existing is None:
+                seed_all(session)
+                session.commit()
+            else:
+                sync_docs_and_instructions(session, _WRITE_LOCK)
+        _INITIALIZED_ENGINES.add(target_engine)
 
 
 def get_session() -> Generator[Session, None, None]:
@@ -224,6 +231,7 @@ def reset_db(engine: Engine | None = None) -> None:
     target_engine = engine or get_engine()
     cfg = get_backend_config()
     with _INIT_LOCK:
+        _INITIALIZED_ENGINES.discard(target_engine)
         if _is_postgres_engine(target_engine):
             _ensure_postgres_schema(target_engine, cfg.database_schema)
         clear_langgraph_checkpoints(target_engine)

@@ -372,10 +372,18 @@ def seed_all(session: Session) -> None:
     _seed_claims(session)
 
 
+_SYNCED_DOC_KEYS: set[tuple[int, str, str]] = set()
+
+
 def sync_docs_and_instructions(session: Session, write_lock: threading.RLock) -> None:
     """Keep stored instructions, policy wording, and claims manual synchronized."""
+    cfg = get_backend_config()
+    sync_key = (id(session.get_bind()), cfg.policy_wording_file, cfg.claims_manual_file)
+    if sync_key in _SYNCED_DOC_KEYS:
+        return
     with write_lock:
-        cfg = get_backend_config()
+        if sync_key in _SYNCED_DOC_KEYS:
+            return
         changed = False
         record = session.scalar(
             select(InstructionsRecord).where(InstructionsRecord.id == 1)
@@ -404,3 +412,4 @@ def sync_docs_and_instructions(session: Session, write_lock: threading.RLock) ->
             changed = True
         if changed:
             session.commit()
+        _SYNCED_DOC_KEYS.add(sync_key)
