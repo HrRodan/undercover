@@ -361,10 +361,18 @@ def test_mid_flight_crash_recovery_resumes_from_checkpoint(
                     content="",
                     tool_calls=[
                         {
-                            "name": "read_document_section",
+                            "name": "calculate_payout",
                             "args": {
-                                "doc_name": "policy_wording",
-                                "section_id": "Trip Delay",
+                                "policy_id": "POL-2001",
+                                "benefit": "trip_delay",
+                                "lines": [
+                                    {
+                                        "description": "Airport hotel and meals",
+                                        "amount": 420.0,
+                                        "quantity": 1,
+                                        "kind": "expense",
+                                    }
+                                ],
                             },
                             "id": "t-1",
                         }
@@ -408,8 +416,8 @@ def test_max_model_calls_forces_decision_and_unified_session_id(
                     content="",
                     tool_calls=[
                         {
-                            "name": "list_document_sections",
-                            "args": {"doc_name": "policy_wording"},
+                            "name": "qdrant-find",
+                            "args": {"query": "Storm Lorenzo naming date"},
                             "id": "loop-1",
                         }
                     ],

@@ -137,10 +137,3 @@ export function CategoryBadge({ category }: Readonly<{ category: string }>) {
   const variant = CATEGORY_VARIANTS[category] ?? "indigo";
   return <SemanticBadge label={category} variant={variant} />;
 }
-
-export function SectionReadBadge({ section }: Readonly<{ section: string }>) {
-  const variant: BadgeVariant = section.startsWith("Claims Manual")
-    ? "cyan"
-    : "indigo";
-  return <SemanticBadge label={section} variant={variant} />;
-}

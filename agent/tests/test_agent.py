@@ -32,25 +32,10 @@ def isolated_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestCli
     return TestClient(app)
 
 
-def test_check_backend_and_basic_tools(isolated_backend: TestClient) -> None:
-    """Verify check_backend and document/entity lookup tools."""
-    assert main.check_backend.invoke({}) == "ok"
-    claim = main.get_claim.invoke({"claim_id": "CLM-1001"})
-    assert claim["policy_id"] == "POL-2001"
-    policy = main.get_policy.invoke({"policy_id": "POL-2001"})
-    assert policy["plan"] == "premium"
-    customer = main.get_customer.invoke({"customer_id": "CUS-3001"})
-    assert customer["name"] == "Maya Patel"
-    wording = main.get_policy_wording.invoke({})
-    assert wording["version"] == "2026.1"
-    sections = main.list_document_sections.invoke({"doc_name": "claims_manual"})
-    assert len(sections) >= 1
-    found = main.search_documents.invoke({"query": "wild animals"})
-    assert len(found) >= 1
-    sec = main.read_document_section.invoke(
-        {"doc_name": "policy_wording", "section_id": "Trip Delay"}
-    )
-    assert "Trip Delay" in sec["title"]
+def test_minimal_claim_agent_toolset(isolated_backend: TestClient) -> None:
+    """Verify Claim Agent exposes only the strictly required tools."""
+    tool_names = [tool.name for tool in main.CLAIM_GRAPH_TOOLS]
+    assert tool_names == ["calculate_payout", "qdrant-find", "ask_handler"]
     assert "Queued question" in main.ask_handler.invoke({"question": "Is X covered?"})
 
 
@@ -137,7 +122,7 @@ def test_calculate_payout_tool_and_guardrails(isolated_backend: TestClient) -> N
         agent_tools._ACTIVE_CLAIM_ITEMS.reset(token)
 
 
-def test_run_with_tool_error_boundary_and_sections(
+def test_run_with_tool_error_boundary_and_payout_tool(
     isolated_backend: TestClient,
 ) -> None:
     """Verify tool errors return ToolMessages instead of crashing the graph."""
@@ -151,8 +136,26 @@ def test_run_with_tool_error_boundary_and_sections(
                     "id": "call-bad",
                 },
                 {
-                    "name": "read_document_section",
-                    "args": {"doc_name": "policy_wording", "section_id": "Trip Delay"},
+                    "name": "calculate_payout",
+                    "args": {
+                        "policy_id": "POL-2001",
+                        "benefit": "trip_delay",
+                        "lines": [
+                            {
+                                "description": "Airport hotel",
+                                "amount": 285.0,
+                                "quantity": 1,
+                                "kind": "hotel",
+                                "nights": 1,
+                            },
+                            {
+                                "description": "Meals and taxi",
+                                "amount": 135.0,
+                                "quantity": 1,
+                                "kind": "expense",
+                            },
+                        ],
+                    },
                     "id": "call-ok",
                 },
             ],
@@ -179,7 +182,7 @@ def test_run_with_tool_error_boundary_and_sections(
     claim = isolated_backend.get("/api/claims/CLM-1001").json()
     assert claim["status"] == "decided"
     assert claim["payment_status"] == "paid"
-    assert "Policy Wording — 3. Trip Delay" in claim["sections_read"]
+    assert claim["sections_read"] == []
 
 
 def test_agent_config_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:

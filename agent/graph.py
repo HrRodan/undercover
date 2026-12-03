@@ -29,16 +29,6 @@ from agent.tools import (
     log_step,
 )
 
-_BENEFIT_WORDING_SECTIONS: dict[str, str] = {
-    "trip_cancellation": "Cancellation and Interruption",
-    "trip_interruption": "Cancellation and Interruption",
-    "trip_delay": "Trip Delay",
-    "baggage_delay": "Baggage Delay",
-    "baggage": "Baggage",
-    "passport": "Passport",
-    "emergency_medical": "Emergency Medical",
-}
-
 
 class ClaimDecision(BaseModel):
     """Structured final decision produced by the Claim Agent."""
@@ -98,27 +88,6 @@ def fetch_claim_system_prompt() -> str:
     )
 
 
-def _record_preloaded_reference_sections(claim_id: str, claim_type: str) -> None:
-    """Record the core policy wording and manual sections consulted for a claim."""
-    wording_sections = ["Never covered"]
-    benefit_sec = _BENEFIT_WORDING_SECTIONS.get(claim_type)
-    if benefit_sec:
-        wording_sections.insert(0, benefit_sec)
-    if claim_type in ("baggage", "emergency_medical"):
-        wording_sections.append("Add-ons")
-    with get_backend_client() as client:
-        for sec in wording_sections:
-            client.post(
-                f"/api/claims/{claim_id}/sections-read",
-                json={"doc_name": "policy_wording", "section_id": sec},
-            )
-        for man_sec in ("5", "7", "8", "9"):
-            client.post(
-                f"/api/claims/{claim_id}/sections-read",
-                json={"doc_name": "claims_manual", "section_id": man_sec},
-            )
-
-
 def _build_initial_context(claim_id: str) -> tuple[str, list[dict[str, Any]]]:
     """Fetch bundled claim context and build the initial user message."""
     with get_backend_client() as client:
@@ -133,7 +102,6 @@ def _build_initial_context(claim_id: str) -> tuple[str, list[dict[str, Any]]]:
     claim_items: list[dict[str, Any]] = list(claim.get("items") or [])
     for transient_key in ("steps", "sections_read", "notes", "pending_inbox_item"):
         claim.pop(transient_key, None)
-    _record_preloaded_reference_sections(claim_id, str(claim.get("claim_type") or ""))
 
     compact_bundle = {
         "prechecks": bundle["prechecks"],

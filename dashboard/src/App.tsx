@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchAgentStatus,
   fetchClaimDetail,
@@ -86,46 +86,93 @@ function useDashboardData() {
   const [wording, setWording] = useState<PolicyWordingResponse | null>(null);
   const [manual, setManual] = useState<ClaimsManualResponse | null>(null);
   const [isDispatching, setIsDispatching] = useState(false);
+  const [isPollBoosted, setIsPollBoosted] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const selectedClaimIdRef = useRef<string | null>(null);
+  const refreshInFlightRef = useRef(false);
+  const boostTimerRef = useRef<number | null>(null);
+
+  const boostPolling = useCallback(() => {
+    setIsPollBoosted(true);
+    if (boostTimerRef.current !== null) {
+      window.clearTimeout(boostTimerRef.current);
+    }
+    boostTimerRef.current = window.setTimeout(() => {
+      setIsPollBoosted(false);
+      boostTimerRef.current = null;
+    }, 5000);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (boostTimerRef.current !== null) {
+        window.clearTimeout(boostTimerRef.current);
+      }
+    },
+    [],
+  );
 
   const loadSelectedClaimBundle = useCallback(async (claimId: string) => {
+    selectedClaimIdRef.current = claimId;
     try {
       const detail = await fetchClaimDetail(claimId);
+      if (selectedClaimIdRef.current !== claimId) return;
       setClaimDetail(detail);
       const [policy, cust] = await Promise.all([
         fetchPolicyDetail(detail.policy_id),
         fetchCustomerDetail(detail.customer_id),
       ]);
+      if (selectedClaimIdRef.current !== claimId) return;
       setPolicyDetail(policy);
       setCustomer(cust);
     } catch {
-      setErrorMessage(`Unable to load claim ${claimId}`);
+      if (selectedClaimIdRef.current === claimId) {
+        setErrorMessage(`Unable to load claim ${claimId}`);
+      }
     }
   }, []);
 
+  const selectClaim = useCallback(
+    (claimId: string) => {
+      selectedClaimIdRef.current = claimId;
+      setSelectedClaimId(claimId);
+      void loadSelectedClaimBundle(claimId);
+    },
+    [loadSelectedClaimBundle],
+  );
+
   const refreshLiveData = useCallback(
-    async (focusClaimId?: string | null) => {
-      const [claimsData, inboxData, paymentsData, statusData] =
-        await Promise.all([
-          fetchClaims(),
-          fetchInboxItems().catch(() => [] as HandlerInboxItem[]),
-          fetchPayments().catch(() => [] as PaymentDetail[]),
-          fetchAgentStatus().catch(() => DEFAULT_AGENT_STATUS),
-        ]);
-      setClaims(claimsData);
-      setInboxItems(inboxData);
-      setPayments(paymentsData);
-      setAgentStatus(statusData);
-      const targetId = focusClaimId ?? selectedClaimId;
-      if (targetId) {
-        const detail = await fetchClaimDetail(targetId).catch(() => null);
-        if (detail) setClaimDetail(detail);
+    async (focusClaimId?: string | null, force = false) => {
+      if (refreshInFlightRef.current && !force) return;
+      refreshInFlightRef.current = true;
+      const targetId = focusClaimId ?? selectedClaimIdRef.current;
+      try {
+        const [claimsData, inboxData, paymentsData, statusData, detail] =
+          await Promise.all([
+            fetchClaims().catch(() => null),
+            fetchInboxItems().catch(() => null),
+            fetchPayments().catch(() => null),
+            fetchAgentStatus().catch(() => null),
+            targetId
+              ? fetchClaimDetail(targetId).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+        if (claimsData) setClaims(claimsData);
+        if (inboxData) setInboxItems(inboxData);
+        if (paymentsData) setPayments(paymentsData);
+        if (statusData) setAgentStatus(statusData);
+        if (detail !== null && detail.claim_id === selectedClaimIdRef.current) {
+          setClaimDetail(detail);
+        }
+      } finally {
+        refreshInFlightRef.current = false;
       }
     },
-    [selectedClaimId],
+    [],
   );
 
   useEffect(() => {
+    const initialStoredHandler = readStoredHandlerId();
     void Promise.all([
       fetchClaims(),
       fetchHandlers(),
@@ -158,7 +205,7 @@ function useDashboardData() {
 
           if (handlersData.length > 0) {
             const validStored = handlersData.some(
-              (h) => h.handler_id === activeHandlerId,
+              (h) => h.handler_id === initialStoredHandler,
             );
             if (!validStored) {
               const fallback = handlersData[0].handler_id;
@@ -167,26 +214,30 @@ function useDashboardData() {
             }
           }
           if (claimsData.length > 0) {
-            setSelectedClaimId(claimsData[0].claim_id);
-            await loadSelectedClaimBundle(claimsData[0].claim_id);
+            const firstId = claimsData[0].claim_id;
+            selectedClaimIdRef.current = firstId;
+            setSelectedClaimId(firstId);
+            await loadSelectedClaimBundle(firstId);
           }
         },
       )
       .catch(() => {
         setErrorMessage("Backend unavailable");
       });
-  }, [activeHandlerId, loadSelectedClaimBundle]);
+  }, [loadSelectedClaimBundle]);
 
   const hasLiveWork =
     isDispatching ||
+    isPollBoosted ||
     agentStatus.active_workers > 0 ||
     claims.some((c) => c.status === "in_progress");
 
   useEffect(() => {
-    if (!hasLiveWork) return;
+    const intervalMs = hasLiveWork ? 1000 : 3500;
     const timer = window.setInterval(() => {
+      if (!hasLiveWork && document.hidden) return;
       void refreshLiveData().catch(() => null);
-    }, 1200);
+    }, intervalMs);
     return () => {
       window.clearInterval(timer);
     };
@@ -198,7 +249,7 @@ function useDashboardData() {
     payments,
     agentStatus,
     selectedClaimId,
-    setSelectedClaimId,
+    selectClaim,
     claimDetail,
     setClaimDetail,
     policyDetail,
@@ -213,7 +264,7 @@ function useDashboardData() {
     setIsDispatching,
     errorMessage,
     setErrorMessage,
-    loadSelectedClaimBundle,
+    boostPolling,
     refreshLiveData,
   };
 }
@@ -249,9 +300,10 @@ export function App() {
   ) => {
     data.setIsDispatching(true);
     data.setErrorMessage(null);
+    data.boostPolling();
     void task()
       .then(async () => {
-        await data.refreshLiveData(focusId);
+        await data.refreshLiveData(focusId, true);
       })
       .catch(() => {
         data.setErrorMessage(errorLabel);
@@ -268,12 +320,13 @@ export function App() {
   ) => {
     if (!activeHandler) return;
     data.setErrorMessage(null);
+    data.boostPolling();
     void respondToInboxItem(itemId, action, activeHandler.handler_id, note)
       .then(async (res) => {
         if (data.selectedClaimId === res.claim.claim_id) {
           data.setClaimDetail(res.claim);
         }
-        await data.refreshLiveData(res.claim.claim_id);
+        await data.refreshLiveData(res.claim.claim_id, true);
       })
       .catch(() => {
         data.setErrorMessage("Failed to submit handler inbox response");
@@ -329,8 +382,7 @@ export function App() {
               checkedIds={checkedIds}
               isDispatching={data.isDispatching}
               onSelectClaim={(claimId) => {
-                data.setSelectedClaimId(claimId);
-                void data.loadSelectedClaimBundle(claimId);
+                data.selectClaim(claimId);
               }}
               onToggleChecked={(claimId) => {
                 setCheckedIds((prev) =>
@@ -400,9 +452,8 @@ export function App() {
             activeHandler={activeHandler}
             onRespond={handleRespondInbox}
             onInspectClaim={(claimId) => {
-              data.setSelectedClaimId(claimId);
+              data.selectClaim(claimId);
               setActiveTab("workspace");
-              void data.loadSelectedClaimBundle(claimId);
             }}
           />
         ) : null}
@@ -411,9 +462,8 @@ export function App() {
           <PayoutsView
             payments={data.payments}
             onInspectClaim={(claimId) => {
-              data.setSelectedClaimId(claimId);
+              data.selectClaim(claimId);
               setActiveTab("workspace");
-              void data.loadSelectedClaimBundle(claimId);
             }}
           />
         ) : null}

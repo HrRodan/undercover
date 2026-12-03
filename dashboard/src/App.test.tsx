@@ -352,7 +352,16 @@ function createFetchMock() {
     );
   });
 
-  return { mockFn, calls };
+  const setClaimSummary = (
+    claimId: string,
+    patch: Partial<ClaimSummary>,
+  ): void => {
+    claimsState = claimsState.map((c) =>
+      c.claim_id === claimId ? { ...c, ...patch } : c,
+    );
+  };
+
+  return { mockFn, calls, setClaimSummary };
 }
 
 describe("UnderCover Durable Dashboard", () => {
@@ -511,5 +520,47 @@ describe("UnderCover Durable Dashboard", () => {
     await waitFor(() => {
       expect(calls.some((c) => c.url === "/api/claims/reset")).toBe(true);
     });
+  });
+
+  it("polls and refreshes ClaimDetail live while claims are in progress without losing selection", async () => {
+    const { mockFn, setClaimSummary } = createFetchMock();
+    setClaimSummary("CLM-1003", { status: "in_progress", decision: null });
+    vi.stubGlobal("fetch", mockFn);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "CLM-1003" })).toBeTruthy();
+    });
+
+    // Select CLM-1003 and switch active handler; selection must stay on CLM-1003
+    fireEvent.click(screen.getByRole("button", { name: "CLM-1003" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Fractured wrist in hospital/)).toBeTruthy();
+    });
+    fireEvent.change(screen.getByLabelText("Active handler"), {
+      target: { value: "HND-04" },
+    });
+
+    // Simulate backend finishing CLM-1003 while the user watches ClaimDetail
+    setClaimSummary("CLM-1003", {
+      status: "decided",
+      decision: "approve",
+      payout: 420.0,
+      payment_status: "paid",
+      amount_paid: 420.0,
+      reason: "Live update verified after background worker finished.",
+    });
+
+    await waitFor(
+      () => {
+        expect(
+          screen.getByText(
+            "Live update verified after background worker finished.",
+          ),
+        ).toBeTruthy();
+      },
+      { timeout: 3000 },
+    );
   });
 });

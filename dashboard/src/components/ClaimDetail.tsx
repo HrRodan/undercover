@@ -16,7 +16,6 @@ import {
   DecisionBadge,
   InboxKindBadge,
   PaymentStatusBadge,
-  SectionReadBadge,
   SemanticBadge,
 } from "./StatusBadge";
 
@@ -225,29 +224,6 @@ function HandlerNotesSection({ claim }: Readonly<{ claim: ClaimDetailModel }>) {
   );
 }
 
-function SectionsReadSection({
-  sectionsRead,
-}: Readonly<{ sectionsRead: string[] }>) {
-  return (
-    <div className="section-block" aria-label="Sections Read">
-      <h3 className="section-title">
-        Policy Wording &amp; Manual Sections Read
-      </h3>
-      {sectionsRead.length === 0 ? (
-        <p className="accent-callout compact-text">
-          No wording or manual sections read on this claim yet.
-        </p>
-      ) : (
-        <div className="badge-cluster">
-          {sectionsRead.map((sec) => (
-            <SectionReadBadge key={sec} section={sec} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function PolicyAndCustomerSection({
   policy,
   customer,
@@ -420,7 +396,6 @@ export function ClaimDetail({
 
         <DecisionSection claim={claim} />
         <HandlerNotesSection claim={claim} />
-        <SectionsReadSection sectionsRead={claim.sections_read} />
         <AgentSteps steps={claim.steps} status={claim.status} />
 
         <div className="section-block">

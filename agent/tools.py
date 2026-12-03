@@ -113,112 +113,6 @@ def log_step(client: httpx.Client, message: str, claim_id: str | None = None) ->
     response.raise_for_status()
 
 
-@tool
-def check_backend() -> str:
-    """Check whether the UnderCover backend is running."""
-    with get_backend_client() as client:
-        response = client.get("/api/health")
-    response.raise_for_status()
-    return str(response.json()["status"])
-
-
-@tool
-def get_claim(claim_id: str) -> dict[str, Any]:
-    """Fetch the claim record including policy_id, customer_id, and story."""
-    _ACTIVE_CLAIM_ID.set(claim_id)
-    with get_backend_client() as client:
-        log_step(client, f"Reading claim {claim_id}", claim_id)
-        response = client.get(f"/api/claims/{claim_id}")
-    response.raise_for_status()
-    data: dict[str, Any] = response.json()
-    return data
-
-
-@tool
-def get_policy(policy_id: str) -> dict[str, Any]:
-    """Fetch the policy record by policy_id (such as POL-2001) and plan limits."""
-    with get_backend_client() as client:
-        response = client.get(f"/api/policies/{policy_id}")
-        if response.is_error:
-            return {
-                "error": (
-                    f"Policy {policy_id} not found. Call get_claim first and pass "
-                    "its policy_id (such as POL-2001)."
-                )
-            }
-        log_step(client, f"Checking policy {policy_id} and plan limits")
-    data: dict[str, Any] = response.json()
-    return data
-
-
-@tool
-def get_customer(customer_id: str) -> dict[str, Any]:
-    """Fetch the customer profile and prior claims by customer_id (CUS-3001)."""
-    with get_backend_client() as client:
-        response = client.get(f"/api/customers/{customer_id}")
-        if response.is_error:
-            return {
-                "error": (
-                    f"Customer {customer_id} not found. Call get_claim first and "
-                    "pass its customer_id (such as CUS-3001)."
-                )
-            }
-        log_step(client, f"Reviewing customer claim history for {customer_id}")
-    data: dict[str, Any] = response.json()
-    return data
-
-
-@tool
-def get_policy_wording() -> dict[str, Any]:
-    """Fetch the contractual policy wording document."""
-    with get_backend_client() as client:
-        log_step(client, "Reading policy wording")
-        response = client.get("/api/policy-wording")
-    response.raise_for_status()
-    data: dict[str, Any] = response.json()
-    return data
-
-
-@tool
-def list_document_sections(doc_name: str) -> list[dict[str, Any]]:
-    """List the section IDs and titles in policy_wording or claims_manual."""
-    with get_backend_client() as client:
-        response = client.get(f"/api/documents/{doc_name}/sections")
-        if response.is_error:
-            return [{"error": f"Document {doc_name} not found."}]
-    data: list[dict[str, Any]] = response.json()
-    return data
-
-
-@tool
-def search_documents(query: str) -> list[dict[str, Any]]:
-    """Search across the policy wording and claims manual for matching sections."""
-    with get_backend_client() as client:
-        log_step(client, f"Searching wording and manual for '{query}'")
-        response = client.post("/api/documents/search", json={"query": query})
-    response.raise_for_status()
-    data: list[dict[str, Any]] = response.json()
-    return data
-
-
-@tool
-def read_document_section(doc_name: str, section_id: str) -> dict[str, Any]:
-    """Read a specific section of policy_wording or claims_manual and record it."""
-    active_claim = _ACTIVE_CLAIM_ID.get()
-    with get_backend_client() as client:
-        if active_claim:
-            response = client.post(
-                f"/api/claims/{active_claim}/sections-read",
-                json={"doc_name": doc_name, "section_id": section_id},
-            )
-        else:
-            response = client.get(f"/api/documents/{doc_name}/sections/{section_id}")
-        if response.is_error:
-            return {"error": f"Section '{section_id}' not found in {doc_name}."}
-    data: dict[str, Any] = response.json()
-    return data
-
-
 _WORD_RE = re.compile(r"[a-z0-9]{4,}")
 
 
@@ -508,9 +402,6 @@ def ask_handler(question: str) -> str:
 CLAIM_GRAPH_TOOLS = [
     calculate_payout,
     qdrant_find,
-    read_document_section,
-    search_documents,
-    list_document_sections,
     ask_handler,
 ]
 
