@@ -1,37 +1,75 @@
-"""Unit tests for the SQLAlchemy database models and seed data layer."""
+"""Unit tests for the SQLAlchemy database models, Postgres config, and 75-claim seed."""
 
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 
-from backend import db, schemas
-from backend.config import get_backend_config
+from backend import db, schemas, seed_db
+from backend.config import (
+    get_backend_config,
+    normalize_postgres_url,
+    validate_schema_name,
+)
 from backend.models import (
     AddOnRecord,
+    ClaimNoteRecord,
     ClaimRecord,
     ClaimsManualRecord,
     ClaimStepRecord,
     CompanyRecord,
     CustomerRecord,
+    HandlerInboxItemRecord,
     HandlerRecord,
     InstructionsRecord,
+    PaymentRecord,
     PlanRecord,
     PolicyRecord,
     PolicyWordingRecord,
 )
 
 
+def test_postgres_url_and_schema_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Postgres URL normalization, schema validation, and pool bounds."""
+    assert (
+        normalize_postgres_url("postgres://u:p@host:5432/db")
+        == "postgresql+psycopg://u:p@host:5432/db"
+    )
+    assert (
+        normalize_postgres_url("postgresql://u:p@host:5432/db")
+        == "postgresql+psycopg://u:p@host:5432/db"
+    )
+    assert (
+        normalize_postgres_url("postgresql+psycopg://u:p@host:5432/db")
+        == "postgresql+psycopg://u:p@host:5432/db"
+    )
+    assert validate_schema_name("undercover") == "undercover"
+    with pytest.raises(ValueError, match="Invalid database schema name"):
+        validate_schema_name("bad; DROP TABLE claims")
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@host:5432/db")
+    # Without explicit opt-in, pytest stays offline on SQLite
+    assert get_backend_config().database_url is None
+
+    monkeypatch.setenv("UNDERCOVER_USE_DATABASE_URL", "1")
+    monkeypatch.setenv("UNDERCOVER_DB_POOL_SIZE", "99")
+    cfg = get_backend_config()
+    assert cfg.database_url == "postgresql+psycopg://u:p@host:5432/db"
+    assert cfg.database_schema == "undercover"
+    assert cfg.db_pool_size == 4
+
+
 def test_seed_counts_and_initial_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify seeding loads exact record counts and initializes claims to waiting."""
+    """Verify seeding loads 75 claims, 100 policies, 99 customers, and 5 handlers."""
     db_file = tmp_path / "test_undercover.db"
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(db_file))
 
     cfg = get_backend_config()
     assert cfg.policy_wording_file == "policy_wording.md"
     assert cfg.claims_manual_file == "claims_manual.md"
+    assert cfg.include_extra_tiers is True
 
     session_gen = db.get_session()
     session = next(session_gen)
@@ -39,39 +77,50 @@ def test_seed_counts_and_initial_state(
         claims = list(
             session.scalars(select(ClaimRecord).order_by(ClaimRecord.queue_order))
         )
-        assert len(claims) == 25
+        assert len(claims) == 75
         assert claims[0].claim_id == "CLM-1001"
-        assert claims[-1].claim_id == "CLM-1025"
+        assert claims[0].tier == "standard"
+        assert claims[25].claim_id == "CLM-1201"
+        assert claims[25].tier == "hard"
+        assert claims[50].claim_id == "CLM-1301"
+        assert claims[50].tier == "even_harder"
+        assert claims[-1].claim_id == "CLM-1325"
         for claim in claims:
             assert claim.status == "waiting"
             assert claim.payment_status == "unpaid"
             assert claim.amount_paid == 0.0
             assert claim.decision is None
-            assert claim.payout is None
-            assert claim.signed_off_by is None
+            assert claim.thread_id == claim.claim_id
             assert claim.attempts == 0
-            assert claim.sections_read_json == "[]"
 
-        step_count = session.scalar(select(func.count()).select_from(ClaimStepRecord))
-        assert step_count == 0
-
-        policy_count = session.scalar(select(func.count()).select_from(PolicyRecord))
-        assert policy_count == 50
-
-        customer_count = session.scalar(
-            select(func.count()).select_from(CustomerRecord)
+        assert session.scalar(select(func.count()).select_from(ClaimStepRecord)) == 0
+        assert session.scalar(select(func.count()).select_from(PaymentRecord)) == 0
+        assert (
+            session.scalar(select(func.count()).select_from(HandlerInboxItemRecord))
+            == 0
         )
-        assert customer_count == 49
+        assert session.scalar(select(func.count()).select_from(ClaimNoteRecord)) == 0
+        assert session.scalar(select(func.count()).select_from(PolicyRecord)) == 100
+        assert session.scalar(select(func.count()).select_from(CustomerRecord)) == 99
+        assert session.scalar(select(func.count()).select_from(PlanRecord)) == 3
+        assert session.scalar(select(func.count()).select_from(AddOnRecord)) == 3
+        assert session.scalar(select(func.count()).select_from(HandlerRecord)) == 5
 
-        plan_count = session.scalar(select(func.count()).select_from(PlanRecord))
-        assert plan_count == 3
+        inspector = inspect(session.get_bind())
+        pk_cols = inspector.get_pk_constraint("payments")["constrained_columns"]
+        assert pk_cols == ["claim_id"]
+    finally:
+        session_gen.close()
 
-        add_on_count = session.scalar(select(func.count()).select_from(AddOnRecord))
-        assert add_on_count == 3
 
-        handler_count = session.scalar(select(func.count()).select_from(HandlerRecord))
-        assert handler_count == 3
-
+def test_seeded_company_documents_and_instructions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify company settings, wording, manual, and claim instructions are seeded."""
+    monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "docs_seed.db"))
+    session_gen = db.get_session()
+    session = next(session_gen)
+    try:
         company = session.scalar(select(CompanyRecord).where(CompanyRecord.id == 1))
         assert company is not None
         assert company.payout_approval_limit == 1000.0
@@ -93,34 +142,35 @@ def test_seed_counts_and_initial_state(
             select(InstructionsRecord).where(InstructionsRecord.id == 1)
         )
         assert instructions is not None
-        assert "UnderCover Queue Agent" in instructions.queue_instructions
-        assert "UnderCover Claim Subagent" in instructions.claim_instructions
+        assert "UnderCover Claim Agent" in instructions.claim_instructions
     finally:
         session_gen.close()
 
 
-def test_init_db_is_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify calling init_db repeatedly does not duplicate rows."""
+def test_init_db_and_seed_cli_are_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify calling init_db and seed_database repeatedly does not duplicate rows."""
     db_file = tmp_path / "idempotent.db"
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(db_file))
 
     db.init_db()
     db.init_db()
-    db.reset_db()
+    counts = seed_db.seed_database(reset=True, load_env=False)
+    assert counts == {
+        "claims": 75,
+        "policies": 100,
+        "customers": 99,
+        "handlers": 5,
+    }
+    counts_again = seed_db.seed_database(reset=False, load_env=False)
+    assert counts_again["claims"] == 75
 
-    session_gen = db.get_session()
-    session = next(session_gen)
-    try:
-        claim_count = session.scalar(select(func.count()).select_from(ClaimRecord))
-        assert claim_count == 25
-    finally:
-        session_gen.close()
 
-
-def test_restricted_files_are_never_read(
+def test_decisions_and_security_files_are_never_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify seeding reads configured wording and manual but never evals/security."""
+    """Verify seeding never reads ground-truth decisions.json or data/security/."""
     db_file = tmp_path / "restricted_check.db"
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(db_file))
 
@@ -138,7 +188,9 @@ def test_restricted_files_are_never_read(
 
     accessed_names = {p.name for p in accessed_paths}
     accessed_parts = {part for p in accessed_paths for part in p.parts}
-    assert "evals" not in accessed_parts
+    assert "decisions.json" not in accessed_names
+    assert "held_out_decisions.json" not in accessed_names
+    assert "held_out_claims.json" not in accessed_names
     assert "security" not in accessed_parts
     assert "policy_wording.md" in accessed_names
     assert "claims_manual.md" in accessed_names
@@ -165,5 +217,5 @@ def test_schemas_validation() -> None:
     pay_req = schemas.PayRequest(amount=420.0)
     assert pay_req.amount == 420.0
 
-    sign_off_req = schemas.SignOffRequest(handler_id="HND-01")
+    sign_off_req = schemas.SignOffRequest(handler_id="HND-01", note="Verified bill")
     assert sign_off_req.handler_id == "HND-01"

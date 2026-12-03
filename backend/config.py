@@ -1,12 +1,17 @@
 """Centralized configuration for the UnderCover backend and seed data files."""
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = ROOT_DIR / "data"
 DEFAULT_DB_PATH = ROOT_DIR / "undercover.db"
+DEFAULT_DB_SCHEMA = "undercover"
+DEFAULT_AGENT_SERVICE_URL = "http://127.0.0.1:8002"
+DEFAULT_MAX_CONCURRENCY = 25
+DEFAULT_DB_POOL_SIZE = 4
 
 DEFAULT_POLICY_WORDING_FILE = "policy_wording.md"
 DEFAULT_CLAIMS_MANUAL_FILE = "claims_manual.md"
@@ -17,13 +22,41 @@ DEFAULT_PLANS_FILE = "plans.json"
 DEFAULT_HANDLERS_FILE = "handlers.json"
 DEFAULT_COMPANY_FILE = "company.json"
 
+_SCHEMA_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+def normalize_postgres_url(raw_url: str) -> str:
+    """Normalize a Postgres connection string to SQLAlchemy's psycopg driver."""
+    cleaned = raw_url.strip()
+    if cleaned.startswith("postgresql+psycopg://"):
+        return cleaned
+    if cleaned.startswith("postgresql://"):
+        return "postgresql+psycopg://" + cleaned.removeprefix("postgresql://")
+    if cleaned.startswith("postgres://"):
+        return "postgresql+psycopg://" + cleaned.removeprefix("postgres://")
+    return cleaned
+
+
+def validate_schema_name(name: str) -> str:
+    """Validate that a Postgres schema identifier contains safe characters only."""
+    cleaned = name.strip().lower()
+    if not _SCHEMA_NAME_RE.match(cleaned):
+        raise ValueError(f"Invalid database schema name: {name!r}")
+    return cleaned
+
 
 @dataclass(frozen=True)
 class BackendConfig:
-    """Resolved backend file paths and runtime configuration."""
+    """Resolved backend file paths, database settings, and runtime configuration."""
 
     data_dir: Path
     db_path: Path
+    database_url: str | None
+    database_schema: str
+    db_pool_size: int
+    agent_service_url: str
+    max_concurrency: int
+    include_extra_tiers: bool
     policy_wording_file: str
     claims_manual_file: str
     claims_file: str
@@ -34,13 +67,49 @@ class BackendConfig:
     company_file: str
 
 
+def _resolve_database_url() -> str | None:
+    """Return DATABASE_URL unless running under pytest without explicit opt-in."""
+    if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv(
+        "UNDERCOVER_USE_DATABASE_URL"
+    ):
+        return None
+    raw = os.getenv("DATABASE_URL", "").strip()
+    return normalize_postgres_url(raw) if raw else None
+
+
+def _resolve_include_extra_tiers() -> bool:
+    """Load all 75 operational claims unless claims file is explicitly overridden."""
+    explicit = os.getenv("UNDERCOVER_INCLUDE_EXTRA_TIERS")
+    if explicit is not None:
+        return explicit.strip().lower() in ("1", "true", "yes", "on")
+    return os.getenv("UNDERCOVER_CLAIMS_FILE") is None
+
+
 def get_backend_config() -> BackendConfig:
     """Load backend configuration from environment variables with defaults."""
     data_dir = Path(os.getenv("UNDERCOVER_DATA_DIR", str(DEFAULT_DATA_DIR)))
     db_path = Path(os.getenv("UNDERCOVER_DB_PATH", str(DEFAULT_DB_PATH)))
+    schema = validate_schema_name(os.getenv("UNDERCOVER_DB_SCHEMA", DEFAULT_DB_SCHEMA))
     return BackendConfig(
         data_dir=data_dir,
         db_path=db_path,
+        database_url=_resolve_database_url(),
+        database_schema=schema,
+        db_pool_size=max(
+            1,
+            min(
+                DEFAULT_DB_POOL_SIZE,
+                int(os.getenv("UNDERCOVER_DB_POOL_SIZE", str(DEFAULT_DB_POOL_SIZE))),
+            ),
+        ),
+        agent_service_url=os.getenv(
+            "UNDERCOVER_AGENT", DEFAULT_AGENT_SERVICE_URL
+        ).rstrip("/"),
+        max_concurrency=max(
+            1,
+            int(os.getenv("UNDERCOVER_MAX_CONCURRENCY", str(DEFAULT_MAX_CONCURRENCY))),
+        ),
+        include_extra_tiers=_resolve_include_extra_tiers(),
         policy_wording_file=os.getenv(
             "UNDERCOVER_POLICY_WORDING_FILE", DEFAULT_POLICY_WORDING_FILE
         ),

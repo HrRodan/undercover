@@ -1,55 +1,37 @@
-"""The UnderCover Agent and Subagent Harness."""
+"""Entry points for the durable LangGraph UnderCover Claim Agent."""
 
-import json
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
-from dotenv import load_dotenv
-from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
-from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
-from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.types import Command
 from pydantic import SecretStr
 
+from agent.checkpointer import get_checkpointer
 from agent.config import get_agent_config
+from agent.graph import ClaimDecision, build_claim_graph, fetch_claim_system_prompt
 from agent.tools import (
-    _ACTIVE_CLAIM_ID,
-    _ACTIVE_CLAIM_ITEMS,
-    _PARENT_THREAD_ID,
-    _QUEUE_CAP,
-    _QUEUE_TARGET_CLAIMS,
-    _SUBAGENT_LLM,
-    CLAIM_AGENT_TOOLS,
-    CLAIM_FAST_TOOLS,
+    CLAIM_GRAPH_TOOLS,
     HTTP_CONFLICT,
     MAX_ATTEMPTS_BEFORE_HANDLER,
+    ask_handler,
     backend,
     calculate_payout,
     check_backend,
-    check_missed_claims,
-    decide_claim,
     get_backend_client,
     get_claim,
     get_customer,
     get_policy,
     get_policy_wording,
-    get_waiting_claims,
     list_document_sections,
-    log_step,
-    model_retry_middleware,
-    pay_claim,
     qdrant_find,
     read_document_section,
-    resolve_target_claims,
     search_documents,
-    stop_after_decision_middleware,
-    sync_todo_item,
-    tool_error_boundary_middleware,
-    write_todos,
 )
 from agent.tracing import (
     TraceSpec,
@@ -59,47 +41,40 @@ from agent.tracing import (
     traced_span,
 )
 
-load_dotenv(override=True)
-
 __all__ = [
-    "CLAIM_AGENT_TOOLS",
-    "CLAIM_FAST_TOOLS",
+    "CLAIM_GRAPH_TOOLS",
     "HTTP_CONFLICT",
     "MAX_ATTEMPTS_BEFORE_HANDLER",
-    "QUEUE_AGENT_TOOLS",
+    "ClaimDecision",
     "ClaimRunMetrics",
+    "ClaimRunOptions",
     "ClaimTraceOptions",
+    "ask_handler",
     "backend",
+    "build_claim_graph",
     "calculate_payout",
     "check_backend",
-    "check_missed_claims",
-    "decide_claim",
+    "fetch_claim_system_prompt",
     "fetch_instructions",
     "get_claim",
     "get_customer",
     "get_policy",
     "get_policy_wording",
-    "get_waiting_claims",
     "list_document_sections",
     "model",
-    "model_retry_middleware",
-    "pay_claim",
     "qdrant_find",
     "read_document_section",
+    "recover_claim",
+    "resume_claim",
     "run",
     "run_claim_with_metrics",
-    "run_queue",
     "search_documents",
-    "stop_after_decision_middleware",
-    "tool_error_boundary_middleware",
-    "work_claim",
-    "write_todos",
 ]
 
 
 @dataclass(frozen=True)
 class ClaimTraceOptions:
-    """Tracing options for a claim subagent invocation."""
+    """Tracing options for a claim agent invocation or resume."""
 
     session_id: str | None = None
     user_id: str | None = None
@@ -111,7 +86,7 @@ class ClaimTraceOptions:
 
 @dataclass(frozen=True)
 class ClaimRunMetrics:
-    """Structured output and telemetry returned from a single claim subagent run."""
+    """Structured output, interrupt info, and telemetry from one graph invocation."""
 
     reply: str
     usage: dict[str, Any]
@@ -119,18 +94,39 @@ class ClaimRunMetrics:
     latency_seconds: float
     claim: dict[str, Any] | None
     retrieved_memory: str = ""
+    interrupted: bool = False
+    interrupt_payload: dict[str, Any] | None = None
 
 
-def _collect_tool_names(messages: list[Any]) -> list[str]:
-    """Extract tool names invoked across LangChain AI messages in order."""
-    names: list[str] = []
-    for msg in messages:
-        tool_calls = getattr(msg, "tool_calls", None) or []
-        for call in tool_calls:
-            name = call.get("name") if isinstance(call, dict) else None
-            if name:
-                names.append(str(name))
-    return names
+def claim_session_id(claim_id: str, thread_id: str) -> str:
+    """Build a deterministic Langfuse session ID shared across pause and resume."""
+    return f"claim-{claim_id}-{thread_id}"
+
+
+def fetch_instructions() -> str:
+    """Fetch the read-only system prompt for the UnderCover Claim Agent."""
+    with get_backend_client() as client:
+        response = client.get("/api/instructions")
+    response.raise_for_status()
+    payload = response.json()
+    return str(payload.get("claim_instructions") or payload["instructions"])
+
+
+def model(reasoning_effort: str | None = None) -> ChatOpenAI:
+    """Return the configured OpenRouter ChatOpenAI model for the Claim Agent."""
+    cfg = get_agent_config()
+    effort = (
+        reasoning_effort if reasoning_effort is not None else cfg.claim_reasoning_effort
+    )
+    return ChatOpenAI(
+        model=cfg.claim_model_name,
+        base_url=cfg.openrouter_base_url,
+        api_key=SecretStr(os.environ.get("OPENROUTER_API_KEY", "missing-key")),
+        reasoning_effort=effort,
+        timeout=cfg.model_timeout_seconds,
+        max_retries=cfg.model_max_retries,
+        extra_body={"usage": {"include": True}},
+    )
 
 
 def _collect_retrieved_memory(messages: list[Any]) -> str:
@@ -154,363 +150,136 @@ def _fetch_claim_snapshot(claim_id: str) -> dict[str, Any] | None:
         return data
 
 
-def _precheck_claim_for_subagent(claim_id: str) -> tuple[dict[str, Any] | None, str]:
-    """Validate cap and claim state before subagent run; return (claim, early_msg)."""
-    locked_ids = _QUEUE_TARGET_CLAIMS.get()
-    if locked_ids is not None and claim_id not in locked_ids:
-        return None, f"{claim_id}: outside the current run cap; left waiting."
-
-    with get_backend_client() as client:
-        claim_res = client.get(f"/api/claims/{claim_id}")
-        if claim_res.is_error:
-            return None, f"{claim_id}: claim not found."
-        claim: dict[str, Any] = claim_res.json()
-        if claim["status"] in ("decided", "waiting_for_sign_off") and (
-            claim["decision"] is not None
-        ):
-            payout_val = float(claim["payout"] or 0.0)
-            summary = f"{claim_id}: already {claim['decision']} (${payout_val:,.2f})"
-            sync_todo_item(client, claim_id, "done", summary)
-            return None, summary
-        if claim["status"] == "left_for_handler" or (
-            int(claim.get("attempts", 0)) >= MAX_ATTEMPTS_BEFORE_HANDLER
-        ):
-            summary = f"{claim_id}: left for a handler after two failed attempts."
-            sync_todo_item(client, claim_id, "left_for_handler", summary)
-            return None, summary
-        sync_todo_item(client, claim_id, "in_progress", "Working claim")
-        return claim, ""
+def _extract_interrupt_payload(result: dict[str, Any]) -> dict[str, Any] | None:
+    """Extract the JSON payload from LangGraph's __interrupt__ result key."""
+    interrupts = result.get("__interrupt__")
+    if not interrupts:
+        return None
+    first = interrupts[0]
+    value = getattr(first, "value", first)
+    return dict(value) if isinstance(value, dict) else {"value": value}
 
 
-def _execute_claim_subagent(
+def _format_reply(
     claim_id: str,
-    config: RunnableConfig | None = None,
+    result: dict[str, Any],
+    snapshot: dict[str, Any] | None,
+    interrupt_payload: dict[str, Any] | None,
 ) -> str:
-    """Run a fresh subagent on one claim with automatic failure recovery."""
-    claim, early_msg = _precheck_claim_for_subagent(claim_id)
-    if claim is None:
-        return early_msg
-
-    attempt_num = int(claim.get("attempts", 0)) + 1
-    parent_thread = _PARENT_THREAD_ID.get()
-    sub_thread_id = f"{parent_thread}-{claim_id}-attempt-{attempt_num}"
-    sub_llm = _SUBAGENT_LLM.get()
-    trace_options = ClaimTraceOptions(
-        session_id=parent_thread,
-        user_id=str(claim.get("customer_id") or "") or None,
-        tags=["queue"],
-        extra_metadata={"attempt": attempt_num, "parent_thread_id": parent_thread},
-        is_nested=True,
+    """Format a concise one-line summary for logs, CLI output, and evals."""
+    if interrupt_payload is not None:
+        kind = str(interrupt_payload.get("kind", "approval"))
+        if kind == "question":
+            return f"{claim_id}: waiting for handler answer in Inbox."
+        payout_val = float(interrupt_payload.get("payout", 0.0))
+        return f"{claim_id}: approve (${payout_val:,.2f}); awaiting handler approval."
+    decision = str(
+        (snapshot or {}).get("decision") or result.get("decision") or "undecided"
     )
-
-    try:
-        run_claim_with_metrics(
-            claim_id,
-            sub_thread_id,
-            llm=sub_llm,
-            parent_config=config,
-            trace_options=trace_options,
-        )
-    except Exception as exc:
-        return _handle_subagent_failure(claim_id, str(exc))
-
-    with get_backend_client() as client:
-        updated = client.get(f"/api/claims/{claim_id}").json()
-        if updated["decision"] is None or updated["status"] in (
-            "waiting",
-            "in_progress",
-        ):
-            return _handle_subagent_failure(
-                claim_id, "Subagent finished without recording a decision"
-            )
-        payout_val = float(updated["payout"] or 0.0)
-        summary = (
-            f"{claim_id}: {updated['decision']} (${payout_val:,.2f}) "
-            f"[{updated['status']}]"
-        )
-        sync_todo_item(client, claim_id, "done", summary)
-        return summary
+    payout_val = float((snapshot or {}).get("payout") or result.get("payout") or 0.0)
+    return f"{claim_id}: {decision} (${payout_val:,.2f})"
 
 
-def _handle_subagent_failure(claim_id: str, error_text: str) -> str:
-    """Record a failed claim attempt in the backend and return a one-line status."""
-    with get_backend_client() as client:
-        fail_res = client.post(
-            f"/api/claims/{claim_id}/fail",
-            json={"error": error_text},
-        )
-        fail_res.raise_for_status()
-        failed_claim = fail_res.json()
-        attempts = int(failed_claim.get("attempts", 1))
-        if failed_claim["status"] == "left_for_handler":
-            msg = (
-                f"{claim_id}: failed twice (attempt {attempts}: {error_text}); "
-                "left for a handler."
-            )
-            sync_todo_item(client, claim_id, "left_for_handler", msg)
-            return msg
-        msg = (
-            f"{claim_id}: failed on attempt {attempts} ({error_text}); "
-            "returned to waiting queue to retry."
-        )
-        sync_todo_item(client, claim_id, "to_do", msg)
-        return msg
-
-
-@tool
-def work_claim(claim_id: str, config: RunnableConfig) -> str:
-    """Delegate one claim to a fresh claim-handler subagent and return its result."""
-    return _execute_claim_subagent(claim_id, config=config)
-
-
-QUEUE_AGENT_TOOLS = [
-    get_waiting_claims,
-    write_todos,
-    work_claim,
-    check_missed_claims,
-]
-
-
-def fetch_instructions(
-    role: Literal["claim", "queue"] = "claim",
-) -> str:
-    """Fetch the read-only system prompt for the queue or claim agent."""
-    with get_backend_client() as client:
-        response = client.get("/api/instructions")
-    response.raise_for_status()
-    payload = response.json()
-    if role == "queue" and payload.get("queue_instructions"):
-        return str(payload["queue_instructions"])
-    if role == "claim" and payload.get("claim_instructions"):
-        return str(payload["claim_instructions"])
-    return str(payload["instructions"])
-
-
-def model(
-    role: Literal["claim", "queue"] = "claim",
-    reasoning_effort: str | None = None,
-) -> ChatOpenAI:
-    """Return the configured OpenRouter ChatOpenAI model for the given role."""
-    cfg = get_agent_config()
-    chosen_model = cfg.queue_model_name if role == "queue" else cfg.claim_model_name
-    default_effort = (
-        cfg.queue_reasoning_effort if role == "queue" else cfg.claim_reasoning_effort
-    )
-    effort = reasoning_effort if reasoning_effort is not None else default_effort
-    return ChatOpenAI(
-        model=chosen_model,
-        base_url=cfg.openrouter_base_url,
-        api_key=SecretStr(os.environ.get("OPENROUTER_API_KEY", "missing-key")),
-        reasoning_effort=effort,
-        timeout=cfg.model_timeout_seconds,
-        max_retries=cfg.model_max_retries,
-        extra_body={"usage": {"include": True}},
-    )
-
-
-def _build_claim_trace_spec(
+def _build_trace_spec(
     claim_id: str,
     thread_id: str,
+    phase: str,
     options: ClaimTraceOptions,
 ) -> TraceSpec:
-    """Construct the Langfuse TraceSpec for a claim subagent invocation."""
+    """Construct a Langfuse TraceSpec grouping all work for one claim session."""
     cfg = get_agent_config()
     effort_label = cfg.claim_reasoning_effort or "none"
     tags = [
         "undercover",
-        "claim-subagent",
+        "claim-agent",
+        phase,
         cfg.claim_model_name,
         f"reasoning:{effort_label}",
         *options.tags,
     ]
-    if not options.is_nested and "standalone" not in tags:
-        tags.append("standalone")
     metadata: dict[str, Any] = {
         "claim_id": claim_id,
         "thread_id": thread_id,
-        "role": "claim_subagent",
+        "phase": phase,
         "model": cfg.claim_model_name,
         "reasoning_effort": effort_label,
         **options.extra_metadata,
     }
     return TraceSpec(
-        name=f"claim-subagent: {claim_id}",
+        name=f"claim-agent ({phase}): {claim_id}",
         as_type="agent",
-        session_id=options.session_id or thread_id,
+        session_id=options.session_id or claim_session_id(claim_id, thread_id),
         user_id=options.user_id,
         tags=tags,
         metadata=metadata,
         trace_name=None if options.is_nested else f"claim-handling: {claim_id}",
-        input_data={
-            "claim_id": claim_id,
-            "thread_id": thread_id,
-            "model": cfg.claim_model_name,
-            "reasoning_effort": effort_label,
-        },
+        input_data={"claim_id": claim_id, "thread_id": thread_id, "phase": phase},
     )
 
 
-_BENEFIT_WORDING_SECTIONS: dict[str, str] = {
-    "trip_cancellation": "Cancellation and Interruption",
-    "trip_interruption": "Cancellation and Interruption",
-    "trip_delay": "Trip Delay",
-    "baggage_delay": "Baggage Delay",
-    "baggage": "Baggage",
-    "passport": "Passport",
-    "emergency_medical": "Emergency Medical",
-}
+@dataclass(frozen=True)
+class ClaimRunOptions:
+    """Optional runtime overrides for a claim graph invocation or resume."""
+
+    llm: BaseChatModel | None = None
+    checkpointer: BaseCheckpointSaver[Any] | None = None
+    parent_config: RunnableConfig | None = None
+    trace_options: ClaimTraceOptions | None = None
 
 
-def fetch_claim_system_prompt() -> str:
-    """Build the static, prompt-cached system prompt with wording and manual."""
-    with get_backend_client() as client:
-        instr_res = client.get("/api/instructions")
-        instr_res.raise_for_status()
-        instr_payload = instr_res.json()
-        base_instr = str(
-            instr_payload.get("claim_instructions") or instr_payload["instructions"]
-        )
-        wording_res = client.get("/api/policy-wording")
-        wording_res.raise_for_status()
-        manual_res = client.get("/api/claims-manual")
-        manual_res.raise_for_status()
-    return (
-        f"{base_instr}\n\n"
-        f"{wording_res.json()['content']}\n\n"
-        f"{manual_res.json()['content']}"
-    )
-
-
-def _record_preloaded_reference_sections(claim_id: str, claim_type: str) -> None:
-    """Record the core policy wording and manual sections consulted for a claim."""
-    wording_sections = ["Never covered"]
-    benefit_sec = _BENEFIT_WORDING_SECTIONS.get(claim_type)
-    if benefit_sec:
-        wording_sections.insert(0, benefit_sec)
-    if claim_type in ("baggage", "emergency_medical"):
-        wording_sections.append("Add-ons")
-    with get_backend_client() as client:
-        for sec in wording_sections:
-            client.post(
-                f"/api/claims/{claim_id}/sections-read",
-                json={"doc_name": "policy_wording", "section_id": sec},
-            )
-        for man_sec in ("5", "7", "8", "9"):
-            client.post(
-                f"/api/claims/{claim_id}/sections-read",
-                json={"doc_name": "claims_manual", "section_id": man_sec},
-            )
-
-
-def _build_claim_user_prompt(
-    claim_id: str,
-    preload_context: bool,
-) -> tuple[str, list[dict[str, Any]]]:
-    """Fetch bundled claim context for fast mode, or return a minimal prompt."""
-    if not preload_context:
-        return f"Claim {claim_id}", []
-    with get_backend_client() as client:
-        res = client.get(f"/api/claims/{claim_id}/context")
-        if res.is_error:
-            return f"Claim {claim_id}", []
-        bundle: dict[str, Any] = res.json()
-        log_step(
-            client, f"Loaded bundled context and pre-checks for {claim_id}", claim_id
-        )
-
-    claim = dict(bundle["claim"])
-    claim_items: list[dict[str, Any]] = list(claim.get("items") or [])
-    claim.pop("steps", None)
-    claim.pop("sections_read", None)
-    _record_preloaded_reference_sections(claim_id, str(claim.get("claim_type") or ""))
-
-    compact_bundle = {
-        "prechecks": bundle["prechecks"],
-        "claim": claim,
-        "policy": bundle["policy"],
-        "customer": bundle["customer"],
-    }
-    return (
-        f"Decide claim {claim_id} using the pre-loaded context below:\n\n"
-        f"{json.dumps(compact_bundle, indent=2)}"
-    ), claim_items
-
-
-def run_claim_with_metrics(
+def _invoke_claim_graph(
     claim_id: str,
     thread_id: str,
-    llm: BaseChatModel | None = None,
-    parent_config: RunnableConfig | None = None,
-    trace_options: ClaimTraceOptions | None = None,
+    graph_input: Any,
+    phase: str,
+    run_options: ClaimRunOptions | None = None,
 ) -> ClaimRunMetrics:
-    """Run a fresh claim subagent with Langfuse tracing and return run metrics."""
-    options = trace_options or ClaimTraceOptions(is_nested=parent_config is not None)
-    use_fast_harness = llm is None
-    token = _ACTIVE_CLAIM_ID.set(claim_id)
-    items_token = _ACTIVE_CLAIM_ITEMS.set(None)
+    """Run or resume the compiled claim graph with durability='sync' and tracing."""
+    opts = run_options or ClaimRunOptions()
+    options = opts.trace_options or ClaimTraceOptions(
+        is_nested=opts.parent_config is not None
+    )
+    cfg = get_agent_config()
+    saver = opts.checkpointer or get_checkpointer()
+    graph = build_claim_graph(opts.llm or model(), saver)
+    trace_spec = _build_trace_spec(claim_id, thread_id, phase, options)
     started = time.perf_counter()
-    trace_spec = _build_claim_trace_spec(claim_id, thread_id, options)
+
     try:
         with traced_span(trace_spec) as observation:
-            system_prompt = (
-                fetch_claim_system_prompt()
-                if use_fast_harness
-                else fetch_instructions("claim")
-            )
-            user_prompt, claim_items = _build_claim_user_prompt(
-                claim_id, preload_context=use_fast_harness
-            )
-            _ACTIVE_CLAIM_ITEMS.set(claim_items or None)
-            cfg = get_agent_config()
-            middlewares: list[Any] = [
-                model_retry_middleware,
-                tool_error_boundary_middleware,
-            ]
-            if use_fast_harness:
-                middlewares.insert(0, stop_after_decision_middleware)
-            agent = create_agent(
-                llm or model("claim"),
-                tools=CLAIM_FAST_TOOLS if use_fast_harness else CLAIM_AGENT_TOOLS,
-                system_prompt=system_prompt,
-                checkpointer=InMemorySaver(),
-                middleware=middlewares,
-            )
             invoke_config: RunnableConfig = {
-                "run_name": f"undercover_claim_subagent_{claim_id}",
+                "run_name": f"undercover_claim_{phase}_{claim_id}",
                 "tags": trace_spec.tags,
-                "metadata": {
-                    "claim_id": claim_id,
-                    "thread_id": thread_id,
-                    "parent_thread_id": _PARENT_THREAD_ID.get(),
-                },
+                "metadata": {"claim_id": claim_id, "thread_id": thread_id},
                 "recursion_limit": cfg.recursion_limit,
                 "configurable": {"thread_id": thread_id},
             }
-            attach_langfuse_callback(invoke_config, parent_config=parent_config)
+            attach_langfuse_callback(invoke_config, parent_config=opts.parent_config)
             try:
-                result = agent.invoke(
-                    {"messages": [{"role": "user", "content": user_prompt}]},
+                result: dict[str, Any] = graph.invoke(
+                    graph_input,
                     config=invoke_config,
+                    durability="sync",
                 )
             except Exception as exc:
                 observation.update(level="ERROR", status_message=str(exc))
                 raise
 
-            messages = list(result["messages"])
-            reply = str(messages[-1].text)
+            messages = list(result.get("messages") or [])
             usage = extract_llm_usage(messages)
-            tool_names = _collect_tool_names(messages)
+            tool_names = [str(n) for n in (result.get("tool_names") or [])]
             retrieved_memory = _collect_retrieved_memory(messages)
+            interrupt_payload = _extract_interrupt_payload(result)
             latency = round(time.perf_counter() - started, 3)
             snapshot = _fetch_claim_snapshot(claim_id)
+            reply = _format_reply(claim_id, result, snapshot, interrupt_payload)
             observation.update(
                 output={
                     "claim_id": claim_id,
                     "decision": snapshot["decision"] if snapshot else None,
                     "payout": snapshot["payout"] if snapshot else None,
                     "status": snapshot["status"] if snapshot else None,
-                    "policy_section": snapshot["policy_section"] if snapshot else None,
-                    "sections_read": snapshot["sections_read"] if snapshot else [],
+                    "interrupted": interrupt_payload is not None,
                     "used_payout_tool": "calculate_payout" in tool_names,
                     "used_memory_search": "qdrant-find" in tool_names,
                     "reply": reply,
@@ -528,171 +297,87 @@ def run_claim_with_metrics(
                 latency_seconds=latency,
                 claim=snapshot,
                 retrieved_memory=retrieved_memory,
+                interrupted=interrupt_payload is not None,
+                interrupt_payload=interrupt_payload,
             )
     finally:
-        _ACTIVE_CLAIM_ID.reset(token)
-        _ACTIVE_CLAIM_ITEMS.reset(items_token)
         if options.flush:
             flush_traces()
 
 
+def run_claim_with_metrics(
+    claim_id: str,
+    thread_id: str | None = None,
+    *,
+    llm: BaseChatModel | None = None,
+    checkpointer: BaseCheckpointSaver[Any] | None = None,
+    trace_options: ClaimTraceOptions | None = None,
+) -> ClaimRunMetrics:
+    """Start or recover a claim in the durable LangGraph workflow and return metrics."""
+    effective_thread = thread_id or claim_id
+    saver = checkpointer or get_checkpointer()
+    opts = ClaimRunOptions(
+        llm=llm,
+        checkpointer=saver,
+        trace_options=trace_options,
+    )
+    graph = build_claim_graph(llm or model(), saver)
+    state_cfg: RunnableConfig = {"configurable": {"thread_id": effective_thread}}
+    existing = graph.get_state(state_cfg)
+    if existing.next and not existing.interrupts:
+        return _invoke_claim_graph(claim_id, effective_thread, None, "recover", opts)
+    return _invoke_claim_graph(
+        claim_id, effective_thread, {"claim_id": claim_id}, "run", opts
+    )
+
+
+def resume_claim(
+    claim_id: str,
+    resume_payload: dict[str, Any],
+    thread_id: str | None = None,
+    *,
+    run_options: ClaimRunOptions | None = None,
+) -> ClaimRunMetrics:
+    """Resume a paused claim thread after a handler responds in the Inbox."""
+    effective_thread = thread_id or claim_id
+    return _invoke_claim_graph(
+        claim_id,
+        effective_thread,
+        Command(resume=resume_payload),
+        "resume",
+        run_options,
+    )
+
+
+def recover_claim(
+    claim_id: str,
+    thread_id: str | None = None,
+    *,
+    run_options: ClaimRunOptions | None = None,
+) -> ClaimRunMetrics | None:
+    """Continue a claim from its last saved checkpoint if interrupted mid-flight."""
+    effective_thread = thread_id or claim_id
+    opts = run_options or ClaimRunOptions()
+    saver = opts.checkpointer or get_checkpointer()
+    graph = build_claim_graph(opts.llm or model(), saver)
+    state_cfg: RunnableConfig = {"configurable": {"thread_id": effective_thread}}
+    snapshot = graph.get_state(state_cfg)
+    if not snapshot.next or snapshot.interrupts:
+        return None
+    return _invoke_claim_graph(claim_id, effective_thread, None, "recover", opts)
+
+
 def run(
     claim_id: str,
-    thread_id: str,
+    thread_id: str | None = None,
     llm: BaseChatModel | None = None,
-    parent_config: RunnableConfig | None = None,
+    checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> str:
-    """Run a fresh subagent on one claim and return its final one-line reply."""
+    """Run the Claim Agent on a single claim and return a concise summary line."""
     metrics = run_claim_with_metrics(
         claim_id,
-        thread_id,
+        thread_id=thread_id,
         llm=llm,
-        parent_config=parent_config,
+        checkpointer=checkpointer,
     )
     return metrics.reply
-
-
-def _reconcile_missed_target_claims(
-    parent_config: RunnableConfig,
-) -> list[str]:
-    """Ensure every target claim within the cap is tried up to 2 times."""
-    notes: list[str] = []
-    for _pass in range(MAX_ATTEMPTS_BEFORE_HANDLER):
-        with get_backend_client() as client:
-            targets = resolve_target_claims(client)
-        pending = [
-            str(c["claim_id"])
-            for c in targets
-            if c["status"] in ("waiting", "in_progress")
-        ]
-        if not pending:
-            break
-        for cid in pending:
-            notes.append(_execute_claim_subagent(cid, config=parent_config))
-    return notes
-
-
-def run_queue(
-    thread_id: str = "queue-run",
-    cap: int | None = None,
-    llm: BaseChatModel | None = None,
-    subagent_llm: BaseChatModel | None = None,
-) -> str:
-    """Run the master queue agent across waiting claims up to cap."""
-    cap_token = _QUEUE_CAP.set(cap)
-    targets_token = _QUEUE_TARGET_CLAIMS.set(None)
-    sub_llm_token = _SUBAGENT_LLM.set(subagent_llm or llm)
-    thread_token = _PARENT_THREAD_ID.set(thread_id)
-    try:
-        effective_cap = cap if cap is not None else 25
-        with get_backend_client() as client:
-            targets = resolve_target_claims(client)
-            target_ids = [str(c["claim_id"]) for c in targets]
-            initial_todos = [
-                {
-                    "claim_id": cid,
-                    "description": f"Decide claim {cid}",
-                    "status": "to_do",
-                    "result_summary": "",
-                }
-                for cid in target_ids
-            ]
-            client.put("/api/todos", json={"todos": initial_todos})
-            client.put(
-                "/api/queue-run",
-                json={
-                    "status": "running",
-                    "cap": effective_cap,
-                    "summary": "",
-                    "target_claims": target_ids,
-                },
-            )
-
-        cfg = get_agent_config()
-        queue_effort = cfg.queue_reasoning_effort or "none"
-        queue_spec = TraceSpec(
-            name=f"queue-run (cap={effective_cap})",
-            as_type="agent",
-            session_id=thread_id,
-            user_id="claims-queue",
-            tags=[
-                "undercover",
-                "queue-agent",
-                cfg.queue_model_name,
-                f"reasoning:{queue_effort}",
-            ],
-            metadata={
-                "thread_id": thread_id,
-                "cap": effective_cap,
-                "role": "queue_agent",
-                "queue_model": cfg.queue_model_name,
-                "claim_model": cfg.claim_model_name,
-                "target_count": len(target_ids),
-            },
-            trace_name=f"queue-run: {thread_id}",
-            input_data={
-                "cap": effective_cap,
-                "target_claims": target_ids,
-                "queue_model": cfg.queue_model_name,
-                "claim_model": cfg.claim_model_name,
-            },
-        )
-        with traced_span(queue_spec) as observation:
-            instructions = fetch_instructions("queue")
-            queue_agent = create_agent(
-                llm or model("queue"),
-                tools=QUEUE_AGENT_TOOLS,
-                system_prompt=instructions,
-                checkpointer=InMemorySaver(),
-                middleware=[model_retry_middleware, tool_error_boundary_middleware],
-            )
-            prompt = (
-                f"Work the waiting claims queue (capped at {cap} claims)."
-                if cap is not None
-                else "Work all waiting claims in the queue."
-            )
-            invoke_config: RunnableConfig = {
-                "run_name": "undercover_queue_agent",
-                "tags": queue_spec.tags,
-                "metadata": {"thread_id": thread_id, "cap": cap},
-                "recursion_limit": cfg.recursion_limit,
-                "configurable": {"thread_id": thread_id},
-            }
-            attach_langfuse_callback(invoke_config)
-            result = queue_agent.invoke(
-                {"messages": [{"role": "user", "content": prompt}]},
-                config=invoke_config,
-            )
-            final_text = str(result["messages"][-1].text)
-            reconciled = _reconcile_missed_target_claims(invoke_config)
-            summary = (
-                "\n".join(reconciled)
-                if reconciled and not final_text.strip()
-                else final_text
-            )
-            observation.update(
-                output={
-                    "summary": summary,
-                    "target_claims": target_ids,
-                    "reconciled_count": len(reconciled),
-                },
-                metadata=extract_llm_usage(list(result["messages"])),
-            )
-
-        with get_backend_client() as client:
-            client.put(
-                "/api/queue-run",
-                json={
-                    "status": "completed",
-                    "cap": effective_cap,
-                    "summary": summary,
-                    "target_claims": target_ids,
-                },
-            )
-        return summary
-    finally:
-        _QUEUE_CAP.reset(cap_token)
-        _QUEUE_TARGET_CLAIMS.reset(targets_token)
-        _SUBAGENT_LLM.reset(sub_llm_token)
-        _PARENT_THREAD_ID.reset(thread_token)
-        flush_traces()

@@ -107,6 +107,8 @@ class ClaimRecord(Base):
 
     claim_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     queue_order: Mapped[int] = mapped_column(Integer, index=True)
+    tier: Mapped[str] = mapped_column(String(32), default="standard", index=True)
+    thread_id: Mapped[str] = mapped_column(String(128), default="")
     policy_id: Mapped[str] = mapped_column(String(64), index=True)
     customer_id: Mapped[str] = mapped_column(String(64), index=True)
     claim_type: Mapped[str] = mapped_column(String(64))
@@ -118,7 +120,7 @@ class ClaimRecord(Base):
     items_json: Mapped[str] = mapped_column(Text)
     amount_claimed: Mapped[float] = mapped_column(Float)
     documents_json: Mapped[str] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String(64), default="waiting")
+    status: Mapped[str] = mapped_column(String(64), default="waiting", index=True)
     decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
     payout: Mapped[float | None] = mapped_column(Float, nullable=True)
     policy_section: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -126,8 +128,11 @@ class ClaimRecord(Base):
     payment_status: Mapped[str] = mapped_column(String(64), default="unpaid")
     amount_paid: Mapped[float] = mapped_column(Float, default=0.0)
     signed_off_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    signed_off_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    handler_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     sections_read_json: Mapped[str] = mapped_column(Text, default="[]")
+    updated_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class ClaimStepRecord(Base):
@@ -139,6 +144,54 @@ class ClaimStepRecord(Base):
     claim_id: Mapped[str] = mapped_column(String(64), index=True)
     step_number: Mapped[int] = mapped_column(Integer)
     message: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String(64))
+
+
+class PaymentRecord(Base):
+    """Single-payment ledger enforcing at most one payout per claim."""
+
+    __tablename__ = "payments"
+
+    claim_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    amount: Mapped[float] = mapped_column(Float)
+    approved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_by_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    handler_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    paid_at: Mapped[str] = mapped_column(String(64))
+
+
+class HandlerInboxItemRecord(Base):
+    """Persistent human-in-the-loop inbox item for approvals and agent questions."""
+
+    __tablename__ = "handler_inbox_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    claim_id: Mapped[str] = mapped_column(String(64), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    prompt_title: Mapped[str] = mapped_column(String(255))
+    prompt_body: Mapped[str] = mapped_column(Text)
+    proposed_payout: Mapped[float | None] = mapped_column(Float, nullable=True)
+    policy_section: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    resolution_action: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    handler_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    handler_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    handler_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(String(64))
+    resolved_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class ClaimNoteRecord(Base):
+    """Persistent audit log of handler notes, approvals, rejections, and answers."""
+
+    __tablename__ = "claim_notes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    claim_id: Mapped[str] = mapped_column(String(64), index=True)
+    handler_id: Mapped[str] = mapped_column(String(64))
+    handler_name: Mapped[str] = mapped_column(String(200))
+    action: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String(64))
 
 
@@ -161,36 +214,10 @@ class ClaimsManualRecord(Base):
 
 
 class InstructionsRecord(Base):
-    """Read-only system instructions for the UnderCover Agent."""
+    """Read-only system instructions for the UnderCover Claim Agent."""
 
     __tablename__ = "instructions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     instructions: Mapped[str] = mapped_column(Text)
-    queue_instructions: Mapped[str] = mapped_column(Text, default="")
     claim_instructions: Mapped[str] = mapped_column(Text, default="")
-
-
-class TodoItemRecord(Base):
-    """Single item in the queue agent's to-do list for the active run."""
-
-    __tablename__ = "todos"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    item_order: Mapped[int] = mapped_column(Integer, index=True)
-    claim_id: Mapped[str] = mapped_column(String(64), index=True)
-    description: Mapped[str] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String(32), default="to_do")
-    result_summary: Mapped[str] = mapped_column(Text, default="")
-
-
-class QueueRunRecord(Base):
-    """State and handover summary of the current or most recent queue run."""
-
-    __tablename__ = "queue_runs"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    status: Mapped[str] = mapped_column(String(32), default="idle")
-    cap: Mapped[int] = mapped_column(Integer, default=25)
-    summary: Mapped[str] = mapped_column(Text, default="")
-    target_claims_json: Mapped[str] = mapped_column(Text, default="[]")

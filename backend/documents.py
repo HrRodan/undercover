@@ -21,7 +21,6 @@ from backend.schemas import (
 )
 from backend.seed import (
     CLAIM_INSTRUCTIONS,
-    QUEUE_INSTRUCTIONS,
     sync_docs_and_instructions,
 )
 
@@ -69,7 +68,6 @@ def get_instructions_doc(
         raise HTTPException(status_code=404, detail="Instructions not found")
     return InstructionsResponse(
         instructions=record.instructions,
-        queue_instructions=record.queue_instructions or QUEUE_INSTRUCTIONS,
         claim_instructions=record.claim_instructions or CLAIM_INSTRUCTIONS,
     )
 

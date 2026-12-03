@@ -1,17 +1,19 @@
 """The UnderCover backend REST API."""
 
 from typing import Annotated
-from uuid import uuid4
 
 from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
 
-from agent import main as agent_main
 from agent.tracing import TraceSpec, flush_traces, traced_span
-from backend import db, payout, prechecks
+from backend import agent_client, db, payout, prechecks
 from backend.schemas import (
+    AgentStatusResponse,
+    BulkResetResponse,
     ClaimContextResponse,
+    ClaimDecisionResponse,
     ClaimDetail,
+    ClaimResetResponse,
     ClaimsManualResponse,
     ClaimSummary,
     ConfigResponse,
@@ -22,21 +24,24 @@ from backend.schemas import (
     DocumentSectionSummary,
     FailClaimRequest,
     HandlerDetail,
+    HandlerInboxItemDetail,
+    InboxRespondRequest,
+    InboxRespondResponse,
     InstructionsResponse,
+    PaymentDetail,
     PayoutCalculationRequest,
     PayoutCalculationResponse,
     PayRequest,
     PolicyDetail,
     PolicyWordingResponse,
-    QueueRunRequest,
-    QueueRunStateUpdateRequest,
-    QueueRunStatusResponse,
+    ResetSelectedClaimsRequest,
+    RunAcceptedResponse,
+    RunAllClaimsRequest,
+    RunSelectedClaimsRequest,
     SectionReadRequest,
     SignOffRequest,
-    SingleTodoUpdateRequest,
     StepRequest,
-    TodoItemSchema,
-    TodoListUpdateRequest,
+    UpsertInboxItemRequest,
 )
 
 app = FastAPI(title="UnderCover")
@@ -52,8 +57,20 @@ def health() -> dict[str, str]:
 
 @app.get("/api/config", operation_id="get_config")
 def get_config() -> ConfigResponse:
-    """Return the active file and model configuration for the platform."""
+    """Return the active file, model, database, and concurrency configuration."""
     return db.get_config_response()
+
+
+@app.get("/api/agent/status", operation_id="get_agent_status")
+def get_agent_status() -> AgentStatusResponse:
+    """Return live worker count and active claim IDs from the Agent Service."""
+    raw = agent_client.fetch_agent_status()
+    return AgentStatusResponse(
+        status=str(raw.get("status", "offline")),
+        active_workers=int(raw.get("active_workers", 0)),
+        max_concurrency=int(raw.get("max_concurrency", 25)),
+        active_claims=[str(cid) for cid in raw.get("active_claims", [])],
+    )
 
 
 @app.get("/api/claims", operation_id="list_claims")
@@ -64,7 +81,7 @@ def list_claims(session: DbSession) -> list[ClaimSummary]:
 
 @app.get("/api/claims/{claim_id}", operation_id="get_claim")
 def get_claim(claim_id: str, session: DbSession) -> ClaimDetail:
-    """Return the full claim record including steps and documents."""
+    """Return the full claim record including steps, notes, payment, and inbox."""
     return db.get_claim_detail(session, claim_id)
 
 
@@ -105,6 +122,68 @@ def get_customer(customer_id: str, session: DbSession) -> CustomerDetail:
 def list_handlers(session: DbSession) -> list[HandlerDetail]:
     """Return all claims handlers."""
     return db.list_handlers(session)
+
+
+@app.get("/api/payments", operation_id="list_payments")
+def list_payments(session: DbSession) -> list[PaymentDetail]:
+    """Return all recorded single-payout entries from the payments ledger."""
+    return db.list_payments(session)
+
+
+@app.get("/api/inbox", operation_id="list_inbox_items")
+def list_inbox_items(session: DbSession) -> list[HandlerInboxItemDetail]:
+    """Return all pending and resolved handler inbox items."""
+    return db.list_inbox_items(session)
+
+
+@app.post("/api/claims/{claim_id}/inbox", operation_id="upsert_inbox_item")
+def upsert_inbox_item(
+    claim_id: str, payload: UpsertInboxItemRequest, session: DbSession
+) -> HandlerInboxItemDetail:
+    """Idempotently create or update a pending handler inbox item for a claim."""
+    return db.upsert_inbox_item(session, claim_id, payload)
+
+
+@app.post("/api/inbox/{item_id}/respond", operation_id="respond_to_inbox_item")
+def respond_to_inbox_item(
+    item_id: int, payload: InboxRespondRequest, session: DbSession
+) -> InboxRespondResponse:
+    """Record a handler inbox response and asynchronously resume the claim agent."""
+    spec = TraceSpec(
+        name=f"handler-inbox-{payload.action}",
+        as_type="span",
+        session_id=f"inbox-item-{item_id}",
+        user_id=payload.handler_id,
+        tags=["undercover", "handler-inbox", payload.action],
+        metadata={
+            "item_id": item_id,
+            "handler_id": payload.handler_id,
+            "action": payload.action,
+        },
+        trace_name=f"handler-inbox-{payload.action}",
+        input_data=payload.model_dump(),
+    )
+    with traced_span(spec) as observation:
+        claim_detail, inbox_item, resume_payload = db.respond_to_inbox_item(
+            session, item_id, payload
+        )
+        notified = agent_client.notify_resume_claim(
+            claim_detail.claim_id, resume_payload
+        )
+        observation.update(
+            output={
+                "claim_id": claim_detail.claim_id,
+                "status": claim_detail.status,
+                "action": payload.action,
+                "agent_notified": notified,
+            }
+        )
+    flush_traces()
+    return InboxRespondResponse(
+        claim=claim_detail,
+        inbox_item=inbox_item,
+        agent_notified=notified,
+    )
 
 
 @app.get("/api/policy-wording", operation_id="get_policy_wording")
@@ -167,56 +246,8 @@ def record_claim_section_read(
 
 @app.get("/api/instructions", operation_id="get_instructions")
 def get_instructions(session: DbSession) -> InstructionsResponse:
-    """Return the read-only system instructions for the UnderCover Agent."""
+    """Return the read-only system instructions for the UnderCover Claim Agent."""
     return db.get_instructions_doc(session)
-
-
-@app.get("/api/todos", operation_id="get_todos")
-def get_todos(session: DbSession) -> list[TodoItemSchema]:
-    """Return the queue agent's to-do list for the active run."""
-    return db.get_todos(session)
-
-
-@app.put("/api/todos", operation_id="save_todos")
-def save_todos(
-    payload: TodoListUpdateRequest, session: DbSession
-) -> list[TodoItemSchema]:
-    """Replace the queue agent's to-do list with the provided items."""
-    return db.save_todos(session, payload.todos)
-
-
-@app.put("/api/todos/{claim_id}", operation_id="update_single_todo")
-def update_single_todo(
-    claim_id: str, payload: SingleTodoUpdateRequest, session: DbSession
-) -> TodoItemSchema:
-    """Atomically update or insert a single claim's to-do item."""
-    return db.update_single_todo(
-        session,
-        claim_id,
-        payload.status,
-        payload.result_summary,
-        payload.description,
-    )
-
-
-@app.get("/api/queue-run", operation_id="get_queue_run")
-def get_queue_run(session: DbSession) -> QueueRunStatusResponse:
-    """Return the status, cap, to-do list, and summary of the queue run."""
-    return db.get_queue_run_status(session)
-
-
-@app.put("/api/queue-run", operation_id="update_queue_run")
-def update_queue_run(
-    payload: QueueRunStateUpdateRequest, session: DbSession
-) -> QueueRunStatusResponse:
-    """Update the persisted status, cap, target claims, and summary of the queue run."""
-    return db.set_queue_run_state(
-        session,
-        status=payload.status,
-        cap=payload.cap,
-        summary=payload.summary,
-        target_claims=payload.target_claims,
-    )
 
 
 @app.post("/api/claims/{claim_id}/steps", operation_id="record_claim_step")
@@ -246,14 +277,15 @@ def calculate_payout(
 @app.post("/api/claims/{claim_id}/decision", operation_id="decide_claim")
 def decide_claim(
     claim_id: str, payload: DecisionRequest, session: DbSession
-) -> ClaimDetail:
-    """Record the agent's decision, payout, policy section, and explanation."""
-    return db.record_decision(session, claim_id, payload)
+) -> ClaimDecisionResponse:
+    """Record a claim decision idempotently and return whether sign-off is needed."""
+    claim_detail, needs_sign_off = db.record_decision(session, claim_id, payload)
+    return ClaimDecisionResponse(claim=claim_detail, needs_sign_off=needs_sign_off)
 
 
 @app.post("/api/claims/{claim_id}/pay", operation_id="pay_claim")
 def pay_claim(claim_id: str, payload: PayRequest, session: DbSession) -> ClaimDetail:
-    """Pay an approved claim if within the $1,000 limit or signed off by a handler."""
+    """Pay an approved claim once if within limit or signed off by a handler."""
     return db.pay_claim_amount(session, claim_id, payload.amount)
 
 
@@ -269,11 +301,11 @@ def fail_claim(
 def sign_off_claim(
     claim_id: str, payload: SignOffRequest, session: DbSession
 ) -> ClaimDetail:
-    """Record a handler's sign-off on an approved claim over $1,000 and pay it."""
+    """Record handler sign-off on a held claim and notify the Agent Service."""
     spec = TraceSpec(
         name=f"handler-sign-off: {claim_id}",
         as_type="span",
-        session_id=f"sign-off-{claim_id}",
+        session_id=f"claim-{claim_id}-{claim_id}",
         user_id=payload.handler_id,
         tags=["undercover", "handler-sign-off"],
         metadata={"claim_id": claim_id, "handler_id": payload.handler_id},
@@ -281,99 +313,90 @@ def sign_off_claim(
         input_data={"claim_id": claim_id, "handler_id": payload.handler_id},
     )
     with traced_span(spec) as observation:
-        result = db.sign_off_claim_payout(session, claim_id, payload.handler_id)
+        result, resume_payload = db.sign_off_claim_payout(
+            session, claim_id, payload.handler_id, payload.note
+        )
+        notified = agent_client.notify_resume_claim(claim_id, resume_payload)
         observation.update(
             output={
                 "claim_id": result.claim_id,
                 "status": result.status,
-                "payment_status": result.payment_status,
-                "amount_paid": result.amount_paid,
                 "signed_off_by": result.signed_off_by,
+                "agent_notified": notified,
             }
         )
     flush_traces()
     return result
 
 
-def invoke_claim_agent(claim_id: str) -> None:
-    """Invoke the UnderCover Agent for the given claim ID."""
-    session_id = f"claim-{claim_id}-{uuid4().hex[:8]}"
-    agent_main.run_claim_with_metrics(
-        claim_id,
-        session_id,
-        trace_options=agent_main.ClaimTraceOptions(
-            session_id=session_id,
-            user_id="dashboard-handler",
-            tags=["dashboard"],
-            flush=True,
-        ),
-    )
-
-
-def invoke_queue_agent(cap: int) -> str:
-    """Invoke the UnderCover Queue Agent for up to cap waiting claims."""
-    session_id = f"queue-cap{cap}-{uuid4().hex[:8]}"
-    return agent_main.run_queue(session_id, cap=cap)
-
-
 @app.post("/api/claims/{claim_id}/run", operation_id="run_claim_agent")
-def run_claim_agent(claim_id: str, session: DbSession) -> ClaimDetail:
-    """Reset steps, mark a claim in progress, and run the UnderCover Agent."""
-    db.prepare_claim_for_run(session, claim_id)
-    session.close()
-    try:
-        invoke_claim_agent(claim_id)
-    except Exception as exc:
-        session.expire_all()
-        return db.fail_claim_attempt(session, claim_id, str(exc))
-    session.expire_all()
-    detail = db.get_claim_detail(session, claim_id)
-    if detail.status == "in_progress" and detail.decision is None:
-        return db.fail_claim_attempt(
-            session, claim_id, "Agent finished without recording a decision"
-        )
-    return detail
+def run_claim_agent(claim_id: str, session: DbSession) -> RunAcceptedResponse:
+    """Dispatch a single claim to the UnderCover Agent Service."""
+    dispatched = db.prepare_claims_for_dispatch(
+        session, [claim_id], force_reset_decided=True
+    )
+    notified = agent_client.notify_run_claims(dispatched)
+    return RunAcceptedResponse(
+        status="accepted" if dispatched else "skipped",
+        claim_ids=dispatched,
+        agent_notified=notified,
+    )
 
 
-@app.post("/api/queue/run", operation_id="run_claims_queue")
-def run_claims_queue(
-    payload: QueueRunRequest, session: DbSession
-) -> QueueRunStatusResponse:
-    """Run the UnderCover Queue Agent across waiting claims up to the given cap."""
-    effective_cap = max(1, payload.cap)
-    waiting_ids = [
-        c.claim_id for c in db.list_claims(session) if c.status == "waiting"
-    ][:effective_cap]
-    db.set_queue_run_state(
-        session,
-        status="running",
-        cap=effective_cap,
-        summary="",
-        target_claims=waiting_ids,
+@app.post("/api/claims/run-selected", operation_id="run_selected_claims")
+def run_selected_claims(
+    payload: RunSelectedClaimsRequest, session: DbSession
+) -> RunAcceptedResponse:
+    """Dispatch a selected group of claims to run in parallel in the Agent Service."""
+    dispatched = db.prepare_claims_for_dispatch(
+        session, payload.claim_ids, force_reset_decided=True
     )
-    session.close()
-    try:
-        summary = invoke_queue_agent(effective_cap)
-    except Exception as exc:
-        session.expire_all()
-        return db.set_queue_run_state(
-            session,
-            status="failed",
-            cap=effective_cap,
-            summary=f"Queue run failed: {exc}",
-            target_claims=waiting_ids,
-        )
-    session.expire_all()
-    return db.set_queue_run_state(
-        session,
-        status="completed",
-        cap=effective_cap,
-        summary=summary,
-        target_claims=waiting_ids,
+    notified = agent_client.notify_run_claims(dispatched)
+    return RunAcceptedResponse(
+        status="accepted" if dispatched else "skipped",
+        claim_ids=dispatched,
+        agent_notified=notified,
     )
+
+
+@app.post("/api/claims/run-all", operation_id="run_all_claims")
+def run_all_claims(
+    payload: RunAllClaimsRequest, session: DbSession
+) -> RunAcceptedResponse:
+    """Dispatch up to limit waiting claims to run in parallel in the Agent Service."""
+    waiting_ids = db.select_waiting_claim_ids(session, payload.limit)
+    dispatched = db.prepare_claims_for_dispatch(
+        session, waiting_ids, force_reset_decided=False
+    )
+    notified = agent_client.notify_run_claims(dispatched)
+    return RunAcceptedResponse(
+        status="accepted" if dispatched else "skipped",
+        claim_ids=dispatched,
+        agent_notified=notified,
+    )
+
+
+@app.post("/api/claims/{claim_id}/reset", operation_id="reset_single_claim")
+def reset_single_claim(claim_id: str, session: DbSession) -> ClaimResetResponse:
+    """Reset one claim's state, steps, notes, inbox items, payment, and checkpoints."""
+    detail = db.reset_single_claim(session, claim_id)
+    notified = agent_client.notify_reset_claim(claim_id)
+    return ClaimResetResponse(claim=detail, agent_notified=notified)
+
+
+@app.post("/api/claims/reset-selected", operation_id="reset_selected_claims")
+def reset_selected_claims(
+    payload: ResetSelectedClaimsRequest, session: DbSession
+) -> BulkResetResponse:
+    """Reset a selected group of claims including steps, notes, and payments."""
+    claims, reset_ids = db.reset_selected_claims(session, payload.claim_ids)
+    notified = agent_client.notify_reset_all(reset_ids)
+    return BulkResetResponse(claims=claims, agent_notified=notified)
 
 
 @app.post("/api/claims/reset", operation_id="reset_claims")
-def reset_claims(session: DbSession) -> list[ClaimSummary]:
-    """Reset all claims and steps in the queue back to their waiting state."""
-    return db.reset_claims(session)
+def reset_claims(session: DbSession) -> BulkResetResponse:
+    """Reset all claims, steps, notes, inbox items, payments, and checkpoints."""
+    claims = db.reset_claims(session)
+    notified = agent_client.notify_reset_all([c.claim_id for c in claims])
+    return BulkResetResponse(claims=claims, agent_notified=notified)

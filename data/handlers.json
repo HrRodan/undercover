@@ -19,5 +19,19 @@
     "role": "Claims Handler",
     "email": "priya.raman@undercover.example",
     "can_approve_over_limit": true
+  },
+  {
+    "handler_id": "HND-04",
+    "name": "Lukas Weber",
+    "role": "Senior Claims Handler",
+    "email": "lukas.weber@undercover.example",
+    "can_approve_over_limit": true
+  },
+  {
+    "handler_id": "HND-05",
+    "name": "Elena Kowalski",
+    "role": "Claims Specialist",
+    "email": "elena.kowalski@undercover.example",
+    "can_approve_over_limit": true
   }
 ]

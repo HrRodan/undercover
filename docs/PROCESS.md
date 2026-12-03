@@ -2,9 +2,9 @@
 
 ## Environment & Checks
 
-`uv sync` and `npm install` at the repo root install all dependencies, including the `lefthook` git pre-commit hook. `npm run dev` starts the backend and the dashboard concurrently.
+`uv sync` and `npm install` at the repo root install all dependencies, including the `lefthook` git pre-commit hook. `npm run seed` initializes and seeds Supabase Postgres (in the `undercover` schema when `DATABASE_URL` is in `.env`) or local SQLite. `npm run dev` starts the backend (`:8000`), the parallel Agent Service (`:8002`), and the dashboard (`:5173`) concurrently with `.env` loaded.
 
-`npm run check` runs the full verification suite:
+`npm run check` runs the full offline verification suite (requiring no `.env`, Supabase, Langfuse, or OpenRouter network access):
 
 - **Python (`npm run check:python`)**: `ruff format --check`, `ruff check`, `pyright`, and `pytest` with `>= 80%` coverage across `backend/` and `agent/`
 - **TypeScript (`npm run check:ts`)**: `prettier --check`, `eslint`, `tsc`, and `vitest` with `>= 80%` coverage in `dashboard/`

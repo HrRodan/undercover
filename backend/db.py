@@ -1,25 +1,33 @@
-"""SQLAlchemy database engine, session management, and ORM operations."""
+"""SQLAlchemy database engine, session management, and durable ORM operations."""
 
 import json
 import threading
 from collections.abc import Generator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import Engine, create_engine, delete, inspect, select
+from sqlalchemy import Connection, Engine, create_engine, delete, inspect, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from backend import documents
-from backend.config import DEFAULT_DATA_DIR, get_backend_config
+from backend.config import (
+    DEFAULT_DATA_DIR,
+    get_backend_config,
+    validate_schema_name,
+)
 from backend.models import (
     Base,
+    ClaimNoteRecord,
     ClaimRecord,
     ClaimStepRecord,
     CompanyRecord,
+    HandlerInboxItemRecord,
     HandlerRecord,
-    QueueRunRecord,
-    TodoItemRecord,
+    PaymentRecord,
 )
 from backend.queries import (
     claim_to_detail,
@@ -31,8 +39,11 @@ from backend.queries import (
     get_customer_detail,
     get_filing_window_days,
     get_policy_detail,
+    inbox_item_to_detail,
     list_claims,
     list_handlers,
+    list_inbox_items,
+    list_payments,
 )
 from backend.schemas import (
     ClaimDetail,
@@ -41,16 +52,15 @@ from backend.schemas import (
     DecisionRequest,
     DocumentSectionDetail,
     DocumentSectionSummary,
+    HandlerInboxItemDetail,
+    InboxRespondRequest,
     InstructionsResponse,
     PolicyWordingResponse,
-    QueueRunStatusResponse,
-    TodoItemSchema,
-    TodoStatus,
+    UpsertInboxItemRequest,
 )
 from backend.seed import (
     CLAIM_INSTRUCTIONS,
     DEFAULT_INSTRUCTIONS,
-    QUEUE_INSTRUCTIONS,
     seed_all,
     sync_docs_and_instructions,
 )
@@ -61,18 +71,12 @@ _ENGINES: dict[str, Engine] = {}
 _INIT_LOCK = threading.Lock()
 _WRITE_LOCK = threading.RLock()
 _MAX_ATTEMPTS_BEFORE_HANDLER = 2
-_VALID_TODO_STATUSES: dict[str, TodoStatus] = {
-    "to_do": "to_do",
-    "in_progress": "in_progress",
-    "done": "done",
-    "left_for_handler": "left_for_handler",
-}
+_AMOUNT_EPSILON = 0.01
 
 __all__ = [
     "CLAIM_INSTRUCTIONS",
     "DATA_DIR",
     "DEFAULT_INSTRUCTIONS",
-    "QUEUE_INSTRUCTIONS",
     "claim_to_detail",
     "claim_to_summary",
     "get_approval_limit",
@@ -84,7 +88,14 @@ __all__ = [
     "get_policy_detail",
     "list_claims",
     "list_handlers",
+    "list_inbox_items",
+    "list_payments",
 ]
+
+
+def _utc_now() -> str:
+    """Return an ISO-8601 UTC timestamp string."""
+    return datetime.now(UTC).isoformat()
 
 
 def get_db_path() -> Path:
@@ -92,9 +103,37 @@ def get_db_path() -> Path:
     return get_backend_config().db_path
 
 
+def _is_postgres_engine(engine: Engine) -> bool:
+    """Return True when the SQLAlchemy engine targets PostgreSQL."""
+    return engine.dialect.name == "postgresql"
+
+
+def _ensure_postgres_schema(engine: Engine, schema: str) -> None:
+    """Create the target Postgres schema if it does not already exist."""
+    safe_schema = validate_schema_name(schema)
+    with engine.begin() as conn:
+        conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {safe_schema}"))
+
+
 def get_engine() -> Engine:
-    """Return a cached SQLAlchemy engine for the current database path."""
-    db_path = get_db_path().resolve()
+    """Return a cached SQLAlchemy engine for Postgres (Supabase) or local SQLite."""
+    cfg = get_backend_config()
+    if cfg.database_url:
+        cache_key = f"{cfg.database_url}|schema={cfg.database_schema}"
+        with _INIT_LOCK:
+            if cache_key not in _ENGINES:
+                _ENGINES[cache_key] = create_engine(
+                    cfg.database_url,
+                    pool_size=cfg.db_pool_size,
+                    max_overflow=0,
+                    pool_pre_ping=True,
+                    connect_args={
+                        "options": f"-c search_path={cfg.database_schema}",
+                    },
+                )
+            return _ENGINES[cache_key]
+
+    db_path = cfg.db_path.resolve()
     url = f"sqlite:///{db_path}"
     with _INIT_LOCK:
         if url not in _ENGINES:
@@ -106,20 +145,59 @@ def get_engine() -> Engine:
 
 
 def _schema_needs_upgrade(engine: Engine) -> bool:
-    """Return True if an existing pre-Day-5 database is missing new columns."""
+    """Return True if an existing database is missing durable-workflow columns."""
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())
-    if "claims" not in tables or "instructions" not in tables:
+    if "claims" not in tables:
         return False
+    required_tables = {"payments", "handler_inbox_items", "claim_notes"}
+    if not required_tables.issubset(tables):
+        return True
     claim_cols = {col["name"] for col in inspector.get_columns("claims")}
-    instr_cols = {col["name"] for col in inspector.get_columns("instructions")}
-    return "attempts" not in claim_cols or "queue_instructions" not in instr_cols
+    return not {
+        "attempts",
+        "tier",
+        "thread_id",
+        "signed_off_at",
+        "handler_note",
+    }.issubset(claim_cols)
+
+
+def clear_langgraph_checkpoints(
+    bind: Engine | Connection | None = None,
+    thread_ids: list[str] | None = None,
+) -> None:
+    """Delete LangGraph checkpointer rows for specific threads or all threads."""
+    target = bind or get_engine()
+    engine = target if isinstance(target, Engine) else target.engine
+    inspector = inspect(engine)
+    existing = set(inspector.get_table_names())
+    checkpoint_tables = [
+        name
+        for name in ("checkpoint_writes", "checkpoint_blobs", "checkpoints")
+        if name in existing
+    ]
+    if not checkpoint_tables:
+        return
+    with engine.begin() as conn:
+        for tbl in checkpoint_tables:
+            if thread_ids is None:
+                conn.execute(text(f"DELETE FROM {tbl}"))  # noqa: S608
+            else:
+                for tid in thread_ids:
+                    conn.execute(
+                        text(f"DELETE FROM {tbl} WHERE thread_id = :tid"),  # noqa: S608
+                        {"tid": tid},
+                    )
 
 
 def init_db(engine: Engine | None = None) -> None:
     """Create database tables and seed initial operational data if empty."""
     target_engine = engine or get_engine()
+    cfg = get_backend_config()
     with _INIT_LOCK:
+        if _is_postgres_engine(target_engine):
+            _ensure_postgres_schema(target_engine, cfg.database_schema)
         if _schema_needs_upgrade(target_engine):
             Base.metadata.drop_all(target_engine)
         Base.metadata.create_all(target_engine)
@@ -142,35 +220,117 @@ def get_session() -> Generator[Session, None, None]:
 
 
 def reset_db(engine: Engine | None = None) -> None:
-    """Drop all database tables and re-seed initial operational records."""
+    """Drop all database tables, clear checkpoints, and re-seed operational records."""
     target_engine = engine or get_engine()
+    cfg = get_backend_config()
     with _INIT_LOCK:
+        if _is_postgres_engine(target_engine):
+            _ensure_postgres_schema(target_engine, cfg.database_schema)
+        clear_langgraph_checkpoints(target_engine)
         Base.metadata.drop_all(target_engine)
     init_db(target_engine)
 
 
+def _append_step(session: Session, claim_id: str, message: str) -> None:
+    """Append a numbered progress step for a claim within an open transaction."""
+    existing_steps = list(
+        session.scalars(
+            select(ClaimStepRecord)
+            .where(ClaimStepRecord.claim_id == claim_id)
+            .order_by(ClaimStepRecord.step_number)
+        )
+    )
+    session.add(
+        ClaimStepRecord(
+            claim_id=claim_id,
+            step_number=len(existing_steps) + 1,
+            message=message,
+            created_at=_utc_now(),
+        )
+    )
+
+
+def _clear_claim_fields(claim: ClaimRecord) -> None:
+    """Reset all mutable workflow fields on a ClaimRecord back to waiting."""
+    claim.status = "waiting"
+    claim.decision = None
+    claim.payout = None
+    claim.policy_section = None
+    claim.reason = None
+    claim.payment_status = "unpaid"
+    claim.amount_paid = 0.0
+    claim.signed_off_by = None
+    claim.signed_off_at = None
+    claim.handler_note = None
+    claim.attempts = 0
+    claim.sections_read_json = "[]"
+    claim.updated_at = None
+    claim.thread_id = claim.claim_id
+
+
+def reset_single_claim(session: Session, claim_id: str) -> ClaimDetail:
+    """Reset one claim's state, steps, payments, inbox items, notes, and checkpoints."""
+    with _WRITE_LOCK:
+        claim = get_claim_or_404(session, claim_id)
+        thread_id = claim.thread_id or claim.claim_id
+        session.execute(
+            delete(ClaimStepRecord).where(ClaimStepRecord.claim_id == claim_id)
+        )
+        session.execute(delete(PaymentRecord).where(PaymentRecord.claim_id == claim_id))
+        session.execute(
+            delete(HandlerInboxItemRecord).where(
+                HandlerInboxItemRecord.claim_id == claim_id
+            )
+        )
+        session.execute(
+            delete(ClaimNoteRecord).where(ClaimNoteRecord.claim_id == claim_id)
+        )
+        _clear_claim_fields(claim)
+        session.commit()
+        clear_langgraph_checkpoints(session.get_bind(), thread_ids=[thread_id])
+        return claim_to_detail(session, claim)
+
+
+def reset_selected_claims(
+    session: Session, claim_ids: list[str]
+) -> tuple[list[ClaimSummary], list[str]]:
+    """Reset the specified claims and return all claim summaries plus reset IDs."""
+    with _WRITE_LOCK:
+        unique_ids = list(dict.fromkeys(claim_ids))
+        threads: list[str] = []
+        for cid in unique_ids:
+            claim = get_claim_or_404(session, cid)
+            threads.append(claim.thread_id or claim.claim_id)
+            session.execute(
+                delete(ClaimStepRecord).where(ClaimStepRecord.claim_id == cid)
+            )
+            session.execute(delete(PaymentRecord).where(PaymentRecord.claim_id == cid))
+            session.execute(
+                delete(HandlerInboxItemRecord).where(
+                    HandlerInboxItemRecord.claim_id == cid
+                )
+            )
+            session.execute(
+                delete(ClaimNoteRecord).where(ClaimNoteRecord.claim_id == cid)
+            )
+            _clear_claim_fields(claim)
+        session.commit()
+        if threads:
+            clear_langgraph_checkpoints(session.get_bind(), thread_ids=threads)
+        return list_claims(session), unique_ids
+
+
 def reset_claims(session: Session) -> list[ClaimSummary]:
-    """Reset all claims, steps, todos, and queue run state back to waiting."""
+    """Reset all claims, steps, payments, inbox items, notes, and checkpoints."""
     with _WRITE_LOCK:
         session.execute(delete(ClaimStepRecord))
-        session.execute(delete(TodoItemRecord))
-        run_rec = session.scalar(select(QueueRunRecord).where(QueueRunRecord.id == 1))
-        if run_rec is not None:
-            run_rec.status = "idle"
-            run_rec.summary = ""
-            run_rec.target_claims_json = "[]"
+        session.execute(delete(PaymentRecord))
+        session.execute(delete(HandlerInboxItemRecord))
+        session.execute(delete(ClaimNoteRecord))
         for claim in session.scalars(select(ClaimRecord)):
-            claim.status = "waiting"
-            claim.decision = None
-            claim.payout = None
-            claim.policy_section = None
-            claim.reason = None
-            claim.payment_status = "unpaid"
-            claim.amount_paid = 0.0
-            claim.signed_off_by = None
-            claim.attempts = 0
-            claim.sections_read_json = "[]"
+            _clear_claim_fields(claim)
         session.commit()
+        clear_langgraph_checkpoints(session.get_bind())
         return list_claims(session)
 
 
@@ -225,36 +385,66 @@ def record_claim_section_read(
         if entry not in existing_read:
             existing_read.append(entry)
             claim.sections_read_json = json.dumps(existing_read)
+            _append_step(session, claim_id, f"Reading {entry}")
+            claim.updated_at = _utc_now()
             session.commit()
-        record_step(session, claim_id, f"Reading {entry}")
     return section
 
 
 def get_instructions_doc(session: Session) -> InstructionsResponse:
-    """Return the read-only system prompts for the UnderCover Agent."""
+    """Return the read-only system prompt for the UnderCover Claim Agent."""
     return documents.get_instructions_doc(session, _WRITE_LOCK)
 
 
-def prepare_claim_for_run(session: Session, claim_id: str) -> ClaimRecord:
-    """Reset steps and decision fields and mark a claim in_progress."""
+def prepare_claims_for_dispatch(
+    session: Session, claim_ids: list[str], *, force_reset_decided: bool = False
+) -> list[str]:
+    """Validate and mark target claims in_progress prior to agent dispatch."""
     with _WRITE_LOCK:
         update_instructions_if_default(session)
-        claim = get_claim_or_404(session, claim_id)
-        session.execute(
-            delete(ClaimStepRecord).where(ClaimStepRecord.claim_id == claim_id)
-        )
-        claim.status = "in_progress"
-        claim.decision = None
-        claim.payout = None
-        claim.policy_section = None
-        claim.reason = None
-        claim.payment_status = "unpaid"
-        claim.amount_paid = 0.0
-        claim.signed_off_by = None
-        claim.attempts = 0
-        claim.sections_read_json = "[]"
+        dispatched: list[str] = []
+        now = _utc_now()
+        for cid in dict.fromkeys(claim_ids):
+            claim = get_claim_or_404(session, cid)
+            if claim.status in ("waiting_for_sign_off", "waiting_for_handler"):
+                continue
+            if claim.status == "decided" and not force_reset_decided:
+                continue
+            if claim.status in ("decided", "left_for_handler"):
+                session.execute(
+                    delete(ClaimStepRecord).where(ClaimStepRecord.claim_id == cid)
+                )
+                session.execute(
+                    delete(PaymentRecord).where(PaymentRecord.claim_id == cid)
+                )
+                session.execute(
+                    delete(HandlerInboxItemRecord).where(
+                        HandlerInboxItemRecord.claim_id == cid
+                    )
+                )
+                session.execute(
+                    delete(ClaimNoteRecord).where(ClaimNoteRecord.claim_id == cid)
+                )
+                _clear_claim_fields(claim)
+                clear_langgraph_checkpoints(
+                    session.get_bind(), thread_ids=[claim.thread_id or claim.claim_id]
+                )
+            claim.status = "in_progress"
+            claim.updated_at = now
+            dispatched.append(cid)
         session.commit()
-        return claim
+        return dispatched
+
+
+def select_waiting_claim_ids(session: Session, limit: int) -> list[str]:
+    """Return up to limit waiting claim IDs in queue order."""
+    rows = session.scalars(
+        select(ClaimRecord)
+        .where(ClaimRecord.status == "waiting")
+        .order_by(ClaimRecord.queue_order)
+        .limit(max(1, limit))
+    )
+    return [row.claim_id for row in rows]
 
 
 def record_step(session: Session, claim_id: str, message: str) -> ClaimDetail:
@@ -263,86 +453,158 @@ def record_step(session: Session, claim_id: str, message: str) -> ClaimDetail:
         claim = get_claim_or_404(session, claim_id)
         if claim.status == "waiting":
             claim.status = "in_progress"
-        existing_steps = list(
-            session.scalars(
-                select(ClaimStepRecord)
-                .where(ClaimStepRecord.claim_id == claim_id)
-                .order_by(ClaimStepRecord.step_number)
-            )
-        )
-        next_number = len(existing_steps) + 1
-        session.add(
-            ClaimStepRecord(
-                claim_id=claim_id,
-                step_number=next_number,
-                message=message,
-                created_at=datetime.now(UTC).isoformat(),
-            )
-        )
+        _append_step(session, claim_id, message)
+        claim.updated_at = _utc_now()
         session.commit()
         return claim_to_detail(session, claim)
 
 
 def record_decision(
     session: Session, claim_id: str, payload: DecisionRequest
-) -> ClaimDetail:
-    """Record the agent's decision on a claim and block duplicate decisions."""
+) -> tuple[ClaimDetail, bool]:
+    """Record a decision idempotently and return (claim_detail, needs_sign_off)."""
     with _WRITE_LOCK:
         claim = get_claim_or_404(session, claim_id)
+        target_payout = round(
+            payload.payout if payload.decision == "approve" else 0.0, 2
+        )
         if claim.decision is not None and claim.status in (
             "decided",
             "waiting_for_sign_off",
         ):
+            same_decision = claim.decision == payload.decision
+            same_payout = (
+                abs(float(claim.payout or 0.0) - target_payout) <= _AMOUNT_EPSILON
+            )
+            if same_decision and same_payout:
+                return (
+                    claim_to_detail(session, claim),
+                    claim.status == "waiting_for_sign_off",
+                )
             raise HTTPException(
                 status_code=409,
                 detail=f"Claim {claim_id} has already been decided ({claim.decision}).",
             )
+
         limit = get_approval_limit(session)
         claim.decision = payload.decision
-        claim.payout = payload.payout if payload.decision == "approve" else 0.0
+        claim.payout = target_payout
         claim.policy_section = payload.policy_section
         claim.reason = payload.reason
-        claim.signed_off_by = None
-        claim.amount_paid = 0.0
+        claim.updated_at = _utc_now()
 
-        if payload.decision == "approve" and payload.payout > limit:
+        needs_sign_off = payload.decision == "approve" and target_payout > limit
+        if needs_sign_off:
             claim.status = "waiting_for_sign_off"
             claim.payment_status = "pending_sign_off"
+            claim.signed_off_by = None
+            claim.signed_off_at = None
         else:
             claim.status = "decided"
             claim.payment_status = "unpaid"
 
+        _append_step(
+            session,
+            claim_id,
+            f"Recorded decision: {payload.decision} (${target_payout:,.2f})",
+        )
         session.commit()
-        return claim_to_detail(session, claim)
+        return claim_to_detail(session, claim), needs_sign_off
+
+
+def _insert_payment_idempotent(
+    session: Session,
+    values: dict[str, Any],
+) -> bool:
+    """Insert a payment row with ON CONFLICT DO NOTHING; return True if inserted."""
+    bind = session.get_bind()
+    engine = bind if isinstance(bind, Engine) else bind.engine
+    if engine.dialect.name == "postgresql":
+        stmt = (
+            pg_insert(PaymentRecord)
+            .values(**values)
+            .on_conflict_do_nothing(index_elements=["claim_id"])
+        )
+    else:
+        stmt = (
+            sqlite_insert(PaymentRecord)
+            .values(**values)
+            .on_conflict_do_nothing(index_elements=["claim_id"])
+        )
+    result = session.execute(stmt)
+    return bool(getattr(result, "rowcount", 0))
 
 
 def pay_claim_amount(session: Session, claim_id: str, amount: float) -> ClaimDetail:
-    """Pay an approved claim if within limit and not already paid."""
+    """Pay an approved claim once via the payments table (idempotent on repeat)."""
     with _WRITE_LOCK:
         claim = get_claim_or_404(session, claim_id)
-        limit = get_approval_limit(session)
-        if claim.payment_status == "paid":
+        rounded_amount = round(float(amount), 2)
+        existing_payment = session.scalar(
+            select(PaymentRecord).where(PaymentRecord.claim_id == claim_id)
+        )
+        if existing_payment is not None:
+            if abs(existing_payment.amount - rounded_amount) <= _AMOUNT_EPSILON:
+                claim.payment_status = "paid"
+                claim.amount_paid = existing_payment.amount
+                claim.status = "decided"
+                session.commit()
+                return claim_to_detail(session, claim)
             raise HTTPException(
                 status_code=409,
-                detail=f"Claim {claim_id} has already been paid.",
+                detail=(
+                    f"Claim {claim_id} was already paid "
+                    f"${existing_payment.amount:,.2f}."
+                ),
             )
-        if claim.decision != "approve" or amount <= 0:
+
+        limit = get_approval_limit(session)
+        if claim.decision != "approve" or rounded_amount <= 0:
             raise HTTPException(
                 status_code=409,
                 detail="Only approved claims with a positive amount can be paid.",
             )
         if claim.status == "waiting_for_sign_off" or (
-            amount > limit and not claim.signed_off_by
+            rounded_amount > limit and not claim.signed_off_by
         ):
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    "Payouts over $1,000 require a handler's sign-off before payment."
+                    "Payouts over the approval limit require handler sign-off "
+                    "before payment."
                 ),
             )
+
+        handler_name: str | None = None
+        if claim.signed_off_by:
+            handler = session.scalar(
+                select(HandlerRecord).where(
+                    HandlerRecord.handler_id == claim.signed_off_by
+                )
+            )
+            handler_name = handler.name if handler is not None else claim.signed_off_by
+
+        now = _utc_now()
+        inserted = _insert_payment_idempotent(
+            session,
+            {
+                "claim_id": claim_id,
+                "amount": rounded_amount,
+                "approved_by": claim.signed_off_by,
+                "approved_by_name": handler_name,
+                "handler_note": claim.handler_note,
+                "paid_at": now,
+            },
+        )
         claim.payment_status = "paid"
-        claim.amount_paid = amount
+        claim.amount_paid = rounded_amount
         claim.status = "decided"
+        claim.updated_at = now
+        if inserted:
+            suffix = f" (approved by {handler_name})" if handler_name else ""
+            _append_step(
+                session, claim_id, f"Issued payout of ${rounded_amount:,.2f}{suffix}"
+            )
         session.commit()
         return claim_to_detail(session, claim)
 
@@ -357,14 +619,6 @@ def fail_claim_attempt(session: Session, claim_id: str, error: str) -> ClaimDeta
         ):
             return claim_to_detail(session, claim)
         claim.attempts += 1
-        existing_steps = list(
-            session.scalars(
-                select(ClaimStepRecord)
-                .where(ClaimStepRecord.claim_id == claim_id)
-                .order_by(ClaimStepRecord.step_number)
-            )
-        )
-        next_number = len(existing_steps) + 1
         if claim.attempts < _MAX_ATTEMPTS_BEFORE_HANDLER:
             claim.status = "waiting"
             step_msg = (
@@ -377,32 +631,225 @@ def fail_claim_attempt(session: Session, claim_id: str, error: str) -> ClaimDeta
                 f"Attempt {claim.attempts} failed ({error}); "
                 "left for a handler after two failed attempts"
             )
-        session.add(
-            ClaimStepRecord(
-                claim_id=claim_id,
-                step_number=next_number,
-                message=step_msg,
-                created_at=datetime.now(UTC).isoformat(),
-            )
-        )
-        todo = session.scalar(
-            select(TodoItemRecord).where(TodoItemRecord.claim_id == claim_id)
-        )
-        if todo is not None:
-            todo.status = (
-                "to_do"
-                if claim.attempts < _MAX_ATTEMPTS_BEFORE_HANDLER
-                else "left_for_handler"
-            )
-            todo.result_summary = step_msg
+        _append_step(session, claim_id, step_msg)
+        claim.updated_at = _utc_now()
         session.commit()
         return claim_to_detail(session, claim)
 
 
+def upsert_inbox_item(
+    session: Session, claim_id: str, payload: UpsertInboxItemRequest
+) -> HandlerInboxItemDetail:
+    """Idempotently create or update a pending handler inbox item for a claim."""
+    with _WRITE_LOCK:
+        claim = get_claim_or_404(session, claim_id)
+        existing = session.scalar(
+            select(HandlerInboxItemRecord).where(
+                HandlerInboxItemRecord.claim_id == claim_id,
+                HandlerInboxItemRecord.kind == payload.kind,
+                HandlerInboxItemRecord.status == "pending",
+            )
+        )
+        now = _utc_now()
+        proposed = payload.proposed_payout if payload.kind == "approval" else None
+        section = payload.policy_section or None
+        if existing is not None:
+            existing.prompt_title = payload.prompt_title
+            existing.prompt_body = payload.prompt_body
+            existing.proposed_payout = proposed
+            existing.policy_section = section
+            item = existing
+        else:
+            item = HandlerInboxItemRecord(
+                claim_id=claim_id,
+                kind=payload.kind,
+                status="pending",
+                prompt_title=payload.prompt_title,
+                prompt_body=payload.prompt_body,
+                proposed_payout=proposed,
+                policy_section=section,
+                resolution_action=None,
+                handler_id=None,
+                handler_name=None,
+                handler_note=None,
+                created_at=now,
+                resolved_at=None,
+            )
+            session.add(item)
+            step_label = (
+                f"Queued payout approval (${payload.proposed_payout:,.2f}) "
+                "in Handler Inbox"
+                if payload.kind == "approval"
+                else f"Asked handler in Inbox: {payload.prompt_body}"
+            )
+            _append_step(session, claim_id, step_label)
+
+        claim.status = (
+            "waiting_for_sign_off"
+            if payload.kind == "approval"
+            else "waiting_for_handler"
+        )
+        claim.updated_at = now
+        session.commit()
+        session.refresh(item)
+        return inbox_item_to_detail(item)
+
+
+def _validate_handler_and_action(
+    session: Session,
+    item: HandlerInboxItemRecord,
+    payload: InboxRespondRequest,
+) -> HandlerRecord:
+    """Validate handler existence, authorization, and kind/action compatibility."""
+    handler = session.scalar(
+        select(HandlerRecord).where(HandlerRecord.handler_id == payload.handler_id)
+    )
+    if handler is None:
+        raise HTTPException(
+            status_code=404, detail=f"Handler {payload.handler_id} not found"
+        )
+    if item.status != "pending":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Inbox item {item.id} has already been resolved.",
+        )
+    if item.kind == "question" and payload.action != "answer_question":
+        raise HTTPException(
+            status_code=409,
+            detail="Question inbox items require action='answer_question'.",
+        )
+    if item.kind == "approval" and payload.action == "answer_question":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Approval inbox items require approve, send_back, or reject_decline."
+            ),
+        )
+    if payload.action == "approve" and not handler.can_approve_over_limit:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Handler {handler.handler_id} cannot approve over-limit payouts.",
+        )
+    return handler
+
+
+def _apply_inbox_resolution(
+    session: Session,
+    claim: ClaimRecord,
+    handler: HandlerRecord,
+    payload: InboxRespondRequest,
+    now: str,
+) -> None:
+    """Apply claim state updates and step logging for a resolved inbox response."""
+    note_text = payload.note.strip()
+    note_suffix = f" — Note: {note_text}" if note_text else ""
+    claim.handler_note = note_text or None
+    claim.updated_at = now
+
+    if payload.action == "approve":
+        claim.signed_off_by = handler.handler_id
+        claim.signed_off_at = now
+        claim.status = "in_progress"
+        _append_step(
+            session,
+            claim.claim_id,
+            f"Handler {handler.name} ({handler.handler_id}) approved payout"
+            f"{note_suffix}",
+        )
+    elif payload.action == "send_back":
+        claim.decision = None
+        claim.payout = None
+        claim.policy_section = None
+        claim.reason = None
+        claim.payment_status = "unpaid"
+        claim.signed_off_by = None
+        claim.signed_off_at = None
+        claim.status = "in_progress"
+        _append_step(
+            session,
+            claim.claim_id,
+            f"Handler {handler.name} ({handler.handler_id}) sent claim back to agent"
+            f"{note_suffix}",
+        )
+    elif payload.action == "reject_decline":
+        claim.decision = "decline"
+        claim.payout = 0.0
+        claim.payment_status = "unpaid"
+        claim.amount_paid = 0.0
+        claim.signed_off_by = handler.handler_id
+        claim.signed_off_at = now
+        claim.status = "decided"
+        _append_step(
+            session,
+            claim.claim_id,
+            f"Handler {handler.name} ({handler.handler_id}) declined claim"
+            f"{note_suffix}",
+        )
+    else:
+        claim.status = "in_progress"
+        _append_step(
+            session,
+            claim.claim_id,
+            f"Handler {handler.name} ({handler.handler_id}) answered question"
+            f"{note_suffix}",
+        )
+
+
+def respond_to_inbox_item(
+    session: Session, item_id: int, payload: InboxRespondRequest
+) -> tuple[ClaimDetail, HandlerInboxItemDetail, dict[str, Any]]:
+    """Persist a handler's inbox decision/answer and return the resume payload."""
+    with _WRITE_LOCK:
+        item = session.scalar(
+            select(HandlerInboxItemRecord).where(HandlerInboxItemRecord.id == item_id)
+        )
+        if item is None:
+            raise HTTPException(
+                status_code=404, detail=f"Inbox item {item_id} not found"
+            )
+        handler = _validate_handler_and_action(session, item, payload)
+        claim = get_claim_or_404(session, item.claim_id)
+        now = _utc_now()
+        note_text = payload.note.strip()
+
+        item.status = "resolved"
+        item.resolution_action = payload.action
+        item.handler_id = handler.handler_id
+        item.handler_name = handler.name
+        item.handler_note = note_text or None
+        item.resolved_at = now
+
+        session.add(
+            ClaimNoteRecord(
+                claim_id=claim.claim_id,
+                handler_id=handler.handler_id,
+                handler_name=handler.name,
+                action=payload.action,
+                note=note_text or f"Action recorded: {payload.action}",
+                created_at=now,
+            )
+        )
+        _apply_inbox_resolution(session, claim, handler, payload, now)
+        session.commit()
+        session.refresh(item)
+        resume_payload: dict[str, Any] = {
+            "action": payload.action,
+            "handler_id": handler.handler_id,
+            "handler_name": handler.name,
+            "note": note_text,
+            "inbox_item_id": item.id,
+        }
+        return (
+            claim_to_detail(session, claim),
+            inbox_item_to_detail(item),
+            resume_payload,
+        )
+
+
 def sign_off_claim_payout(
-    session: Session, claim_id: str, handler_id: str
-) -> ClaimDetail:
-    """Record a handler's sign-off on an over-limit approval and release payment."""
+    session: Session, claim_id: str, handler_id: str, note: str = ""
+) -> tuple[ClaimDetail, dict[str, Any]]:
+    """Record handler sign-off on a held claim without issuing payment synchronously."""
     with _WRITE_LOCK:
         claim = get_claim_or_404(session, claim_id)
         handler = session.scalar(
@@ -417,129 +864,35 @@ def sign_off_claim_payout(
                 status_code=409,
                 detail="Claim is not awaiting handler sign-off.",
             )
-        claim.signed_off_by = handler.handler_id
-        claim.payment_status = "paid"
-        claim.amount_paid = float(claim.payout or 0.0)
-        claim.status = "decided"
-        session.commit()
-        return claim_to_detail(session, claim)
-
-
-def get_todos(session: Session) -> list[TodoItemSchema]:
-    """Return the current queue run's to-do list in item order."""
-    rows = session.scalars(select(TodoItemRecord).order_by(TodoItemRecord.item_order))
-    return [
-        TodoItemSchema(
-            claim_id=row.claim_id,
-            description=row.description,
-            status=_VALID_TODO_STATUSES.get(row.status, "to_do"),
-            result_summary=row.result_summary,
-        )
-        for row in rows
-    ]
-
-
-def save_todos(session: Session, todos: list[TodoItemSchema]) -> list[TodoItemSchema]:
-    """Replace the stored to-do list with the provided items in order."""
-    with _WRITE_LOCK:
-        session.execute(delete(TodoItemRecord))
-        for idx, item in enumerate(todos):
-            session.add(
-                TodoItemRecord(
-                    item_order=idx,
-                    claim_id=item.claim_id,
-                    description=item.description,
-                    status=item.status,
-                    result_summary=item.result_summary,
-                )
+        pending = session.scalar(
+            select(HandlerInboxItemRecord).where(
+                HandlerInboxItemRecord.claim_id == claim_id,
+                HandlerInboxItemRecord.kind == "approval",
+                HandlerInboxItemRecord.status == "pending",
             )
-        session.commit()
-        return get_todos(session)
-
-
-def update_single_todo(
-    session: Session,
-    claim_id: str,
-    status: TodoStatus,
-    result_summary: str,
-    description: str = "",
-) -> TodoItemSchema:
-    """Update or insert a single claim's to-do item atomically."""
-    with _WRITE_LOCK:
-        todo = session.scalar(
-            select(TodoItemRecord).where(TodoItemRecord.claim_id == claim_id)
         )
-        if todo is not None:
-            todo.status = status
-            todo.result_summary = result_summary
-            if description:
-                todo.description = description
+        if pending is None:
+            created = upsert_inbox_item(
+                session,
+                claim_id,
+                UpsertInboxItemRequest(
+                    kind="approval",
+                    prompt_title=f"Approve payout for {claim_id}",
+                    prompt_body=claim.reason or "Payout exceeds approval limit.",
+                    proposed_payout=float(claim.payout or 0.0),
+                    policy_section=claim.policy_section or "",
+                ),
+            )
+            item_id = created.id
         else:
-            existing = list(session.scalars(select(TodoItemRecord)))
-            todo = TodoItemRecord(
-                item_order=len(existing),
-                claim_id=claim_id,
-                description=description or f"Decide claim {claim_id}",
-                status=status,
-                result_summary=result_summary,
-            )
-            session.add(todo)
-        session.commit()
-        return TodoItemSchema(
-            claim_id=todo.claim_id,
-            description=todo.description,
-            status=status,
-            result_summary=todo.result_summary,
-        )
+            item_id = pending.id
 
-
-def get_queue_run_status(session: Session) -> QueueRunStatusResponse:
-    """Return the current queue run state, cap, summary, and to-do list."""
-    run_rec = session.scalar(select(QueueRunRecord).where(QueueRunRecord.id == 1))
-    if run_rec is None:
-        return QueueRunStatusResponse(
-            status="idle",
-            cap=25,
-            summary="",
-            target_claims=[],
-            todos=get_todos(session),
-        )
-    return QueueRunStatusResponse(
-        status=run_rec.status,
-        cap=run_rec.cap,
-        summary=run_rec.summary,
-        target_claims=json.loads(run_rec.target_claims_json or "[]"),
-        todos=get_todos(session),
+    detail, _item, resume_payload = respond_to_inbox_item(
+        session,
+        item_id,
+        InboxRespondRequest(action="approve", handler_id=handler_id, note=note),
     )
-
-
-def set_queue_run_state(
-    session: Session,
-    status: str,
-    cap: int,
-    summary: str,
-    target_claims: list[str] | None = None,
-) -> QueueRunStatusResponse:
-    """Update the stored queue run status, cap, summary, and target claims."""
-    with _WRITE_LOCK:
-        run_rec = session.scalar(select(QueueRunRecord).where(QueueRunRecord.id == 1))
-        if run_rec is None:
-            run_rec = QueueRunRecord(
-                id=1,
-                status=status,
-                cap=cap,
-                summary=summary,
-                target_claims_json=json.dumps(target_claims or []),
-            )
-            session.add(run_rec)
-        else:
-            run_rec.status = status
-            run_rec.cap = cap
-            run_rec.summary = summary
-            if target_claims is not None:
-                run_rec.target_claims_json = json.dumps(target_claims)
-        session.commit()
-        return get_queue_run_status(session)
+    return detail, resume_payload
 
 
 if __name__ == "__main__":  # pragma: no cover

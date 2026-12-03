@@ -1,16 +1,20 @@
 import { useState } from "react";
-import { formatClaimType, formatUsd } from "../api";
+import { formatClaimType, formatTimestamp, formatUsd } from "../api";
 import type {
   ClaimDetail as ClaimDetailModel,
   CustomerDetail,
   HandlerDetail,
+  HandlerInboxItem,
+  InboxAction,
   PolicyDetail,
 } from "../types";
 import { AgentSteps } from "./AgentSteps";
 import {
   CategoryBadge,
   ClaimStatusBadge,
+  ClaimTierBadge,
   DecisionBadge,
+  InboxKindBadge,
   PaymentStatusBadge,
   SectionReadBadge,
   SemanticBadge,
@@ -20,25 +24,129 @@ export interface ClaimDetailProps {
   claim: ClaimDetailModel | null;
   policy: PolicyDetail | null;
   customer: CustomerDetail | null;
-  handlers: HandlerDetail[];
-  isRunning: boolean;
+  activeHandler: HandlerDetail | null;
+  isDispatching: boolean;
   onRunAgent: (claimId: string) => void;
-  onSignOff: (claimId: string, handlerId: string) => void;
+  onResetClaim: (claimId: string) => void;
+  onRespondInbox: (itemId: number, action: InboxAction, note: string) => void;
+}
+
+function InlineInboxActionBanner({
+  item,
+  activeHandler,
+  onRespondInbox,
+}: Readonly<{
+  item: HandlerInboxItem;
+  activeHandler: HandlerDetail | null;
+  onRespondInbox: (itemId: number, action: InboxAction, note: string) => void;
+}>) {
+  const [note, setNote] = useState("");
+  const isQuestion = item.kind === "question";
+
+  return (
+    <div
+      className={`sign-off-banner ${isQuestion ? "banner-cyan" : ""}`}
+      aria-label="Handler Action Required"
+    >
+      <div className="panel-header compact-header">
+        <div className="inbox-title-group">
+          <InboxKindBadge kind={item.kind} />
+          <strong>{item.prompt_title}</strong>
+        </div>
+        {item.proposed_payout !== null ? (
+          <span className="mono-num inbox-payout">
+            {formatUsd(item.proposed_payout)}
+          </span>
+        ) : null}
+      </div>
+      <p className="compact-text">{item.prompt_body}</p>
+      <label htmlFor={`detail-note-${String(item.id)}`} className="meta-label">
+        {isQuestion ? "Handler Answer" : "Handler Note (optional)"}
+      </label>
+      <textarea
+        id={`detail-note-${String(item.id)}`}
+        className="note-textarea"
+        rows={2}
+        placeholder={
+          isQuestion
+            ? "Write your answer for the Claim Agent..."
+            : "Optional note or instructions if sending back..."
+        }
+        value={note}
+        onChange={(e) => {
+          setNote(e.target.value);
+        }}
+      />
+      <div className="sign-off-controls">
+        <span className="brand-subtitle">
+          Acting as:{" "}
+          <strong>
+            {activeHandler
+              ? `${activeHandler.name} (${activeHandler.handler_id})`
+              : "None"}
+          </strong>
+        </span>
+        <div className="sign-off-btn-group">
+          {isQuestion ? (
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={!activeHandler || !note.trim()}
+              onClick={() => {
+                onRespondInbox(item.id, "answer_question", note);
+                setNote("");
+              }}
+            >
+              Send Answer to Agent
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn-rose"
+                disabled={!activeHandler}
+                onClick={() => {
+                  onRespondInbox(item.id, "reject_decline", note);
+                  setNote("");
+                }}
+              >
+                Decline Claim
+              </button>
+              <button
+                type="button"
+                className="btn-cyan"
+                disabled={!activeHandler}
+                onClick={() => {
+                  onRespondInbox(item.id, "send_back", note);
+                  setNote("");
+                }}
+              >
+                Send Back to Agent
+              </button>
+              <button
+                type="button"
+                className="btn-emerald"
+                disabled={!activeHandler}
+                onClick={() => {
+                  onRespondInbox(item.id, "approve", note);
+                  setNote("");
+                }}
+              >
+                Approve &amp; Pay
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function DecisionSection({
   claim,
-  handlers,
-  onSignOff,
 }: Readonly<{
   claim: ClaimDetailModel;
-  handlers: HandlerDetail[];
-  onSignOff: (claimId: string, handlerId: string) => void;
 }>) {
-  const defaultHandler = handlers[0]?.handler_id ?? "HND-01";
-  const [selectedHandler, setSelectedHandler] =
-    useState<string>(defaultHandler);
-
   return (
     <div className="section-block" aria-label="Agent Decision">
       <h3 className="section-title">Agent Decision &amp; Payout</h3>
@@ -74,49 +182,45 @@ function DecisionSection({
         <div className="meta-item">
           <span className="meta-label">Signed Off By</span>
           <span className="meta-value mono-num">
-            {claim.signed_off_by ?? "—"}
+            {claim.signed_off_by
+              ? `${claim.signed_off_by} (${formatTimestamp(claim.signed_off_at)})`
+              : "—"}
+          </span>
+        </div>
+        <div className="meta-item">
+          <span className="meta-label">Paid At</span>
+          <span className="meta-value mono-num">
+            {formatTimestamp(claim.payment?.paid_at ?? null)}
           </span>
         </div>
       </div>
 
       {claim.reason ? <p className="decision-reason">{claim.reason}</p> : null}
+    </div>
+  );
+}
 
-      {claim.status === "waiting_for_sign_off" ? (
-        <div className="sign-off-banner">
-          <div>
-            <strong>Handler sign-off required:</strong> Payout of{" "}
-            <span className="mono-num">{formatUsd(claim.payout ?? 0)}</span>{" "}
-            exceeds the $1,000.00 automatic payment limit and is blocked until a
-            handler signs off.
-          </div>
-          <div className="sign-off-controls">
-            <label htmlFor="handler-select">Handler:</label>
-            <select
-              id="handler-select"
-              className="handler-select"
-              value={selectedHandler}
-              onChange={(e) => {
-                setSelectedHandler(e.target.value);
-              }}
-            >
-              {handlers.map((h) => (
-                <option key={h.handler_id} value={h.handler_id}>
-                  {h.name} ({h.handler_id})
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="btn-amber"
-              onClick={() => {
-                onSignOff(claim.claim_id, selectedHandler);
-              }}
-            >
-              Sign Off &amp; Release Payment
-            </button>
-          </div>
-        </div>
-      ) : null}
+function HandlerNotesSection({ claim }: Readonly<{ claim: ClaimDetailModel }>) {
+  if (claim.notes.length === 0) return null;
+  return (
+    <div className="section-block" aria-label="Handler Notes">
+      <h3 className="section-title">Handler Notes &amp; Audit History</h3>
+      <ul className="step-list">
+        {claim.notes.map((entry) => (
+          <li key={entry.id} className="step-item note-item">
+            <div className="note-meta">
+              <strong>
+                {entry.handler_name} ({entry.handler_id})
+              </strong>
+              <SemanticBadge label={entry.action} variant="indigo" />
+              <span className="brand-subtitle mono-num">
+                {formatTimestamp(entry.created_at)}
+              </span>
+            </div>
+            <p className="compact-text">{entry.note}</p>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -238,10 +342,11 @@ export function ClaimDetail({
   claim,
   policy,
   customer,
-  handlers,
-  isRunning,
+  activeHandler,
+  isDispatching,
   onRunAgent,
-  onSignOff,
+  onResetClaim,
+  onRespondInbox,
 }: Readonly<ClaimDetailProps>) {
   if (!claim) {
     return (
@@ -253,14 +358,15 @@ export function ClaimDetail({
     );
   }
 
-  const isBusy = isRunning || claim.status === "in_progress";
+  const isBusy = isDispatching || claim.status === "in_progress";
   const hasRunBefore =
     claim.decision !== null ||
     claim.status === "decided" ||
-    claim.status === "waiting_for_sign_off";
+    claim.status === "waiting_for_sign_off" ||
+    claim.status === "waiting_for_handler";
   let runButtonLabel = "Run Agent";
   if (isBusy) {
-    runButtonLabel = "Running Agent...";
+    runButtonLabel = "Running...";
   } else if (hasRunBefore) {
     runButtonLabel = "Rerun Agent";
   }
@@ -278,7 +384,18 @@ export function ClaimDetail({
           </p>
         </div>
         <div className="topbar-controls">
+          <ClaimTierBadge tier={claim.tier} />
           <ClaimStatusBadge status={claim.status} />
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={isBusy}
+            onClick={() => {
+              onResetClaim(claim.claim_id);
+            }}
+          >
+            Reset Claim
+          </button>
           <button
             type="button"
             className="btn-primary"
@@ -293,14 +410,17 @@ export function ClaimDetail({
       </div>
 
       <div className="detail-stack">
-        <DecisionSection
-          claim={claim}
-          handlers={handlers}
-          onSignOff={onSignOff}
-        />
+        {claim.pending_inbox_item ? (
+          <InlineInboxActionBanner
+            item={claim.pending_inbox_item}
+            activeHandler={activeHandler}
+            onRespondInbox={onRespondInbox}
+          />
+        ) : null}
 
-        <SectionsReadSection sectionsRead={claim.sections_read ?? []} />
-
+        <DecisionSection claim={claim} />
+        <HandlerNotesSection claim={claim} />
+        <SectionsReadSection sectionsRead={claim.sections_read} />
         <AgentSteps steps={claim.steps} status={claim.status} />
 
         <div className="section-block">

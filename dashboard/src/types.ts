@@ -2,14 +2,22 @@ export type ClaimStatus =
   | "waiting"
   | "in_progress"
   | "waiting_for_sign_off"
+  | "waiting_for_handler"
   | "decided"
   | "left_for_handler";
+
+export type ClaimTier = "standard" | "hard" | "even_harder";
 
 export type ClaimDecision = "approve" | "decline" | "refer";
 
 export type PaymentStatus = "unpaid" | "pending_sign_off" | "paid";
 
-export type TodoStatus = "to_do" | "in_progress" | "done" | "left_for_handler";
+export type InboxKind = "approval" | "question";
+
+export type InboxStatus = "pending" | "resolved";
+
+export type InboxAction =
+  "approve" | "send_back" | "reject_decline" | "answer_question";
 
 export interface ClaimItem {
   description: string;
@@ -29,8 +37,46 @@ export interface ClaimStep {
   created_at: string;
 }
 
+export interface PaymentDetail {
+  claim_id: string;
+  amount: number;
+  approved_by: string | null;
+  approved_by_name: string | null;
+  handler_note: string | null;
+  paid_at: string;
+}
+
+export interface ClaimNote {
+  id: number;
+  claim_id: string;
+  handler_id: string;
+  handler_name: string;
+  action: string;
+  note: string;
+  created_at: string;
+}
+
+export interface HandlerInboxItem {
+  id: number;
+  claim_id: string;
+  kind: InboxKind;
+  status: InboxStatus;
+  prompt_title: string;
+  prompt_body: string;
+  proposed_payout: number | null;
+  policy_section: string | null;
+  resolution_action: string | null;
+  handler_id: string | null;
+  handler_name: string | null;
+  handler_note: string | null;
+  created_at: string;
+  resolved_at: string | null;
+}
+
 export interface ClaimSummary {
   claim_id: string;
+  tier: ClaimTier;
+  thread_id: string;
   policy_id: string;
   customer_id: string;
   claim_type: string;
@@ -47,8 +93,11 @@ export interface ClaimSummary {
   payment_status: PaymentStatus;
   amount_paid: number;
   signed_off_by: string | null;
-  attempts?: number;
-  sections_read?: string[];
+  signed_off_at: string | null;
+  handler_note: string | null;
+  attempts: number;
+  sections_read: string[];
+  updated_at: string | null;
 }
 
 export interface ClaimDetail extends ClaimSummary {
@@ -56,6 +105,9 @@ export interface ClaimDetail extends ClaimSummary {
   items: ClaimItem[];
   documents: ClaimDocument[];
   steps: ClaimStep[];
+  notes: ClaimNote[];
+  pending_inbox_item: HandlerInboxItem | null;
+  payment: PaymentDetail | null;
 }
 
 export interface PlanDetails {
@@ -150,21 +202,34 @@ export interface ClaimsManualResponse {
 
 export interface InstructionsResponse {
   instructions: string;
-  queue_instructions?: string;
-  claim_instructions?: string;
+  claim_instructions: string;
 }
 
-export interface TodoItem {
-  claim_id: string;
-  description: string;
-  status: TodoStatus;
-  result_summary: string;
-}
-
-export interface QueueRunState {
+export interface AgentStatusResponse {
   status: string;
-  cap: number;
-  summary: string;
-  target_claims: string[];
-  todos: TodoItem[];
+  active_workers: number;
+  max_concurrency: number;
+  active_claims: string[];
+}
+
+export interface RunAcceptedResponse {
+  status: string;
+  claim_ids: string[];
+  agent_notified: boolean;
+}
+
+export interface InboxRespondResponse {
+  claim: ClaimDetail;
+  inbox_item: HandlerInboxItem;
+  agent_notified: boolean;
+}
+
+export interface ClaimResetResponse {
+  claim: ClaimDetail;
+  agent_notified: boolean;
+}
+
+export interface BulkResetResponse {
+  claims: ClaimSummary[];
+  agent_notified: boolean;
 }

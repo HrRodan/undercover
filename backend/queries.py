@@ -1,20 +1,24 @@
 """Read-only ORM entity queries and schema serializers for the UnderCover backend."""
 
 import json
+from typing import cast
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from agent.config import get_agent_config
 from backend.config import get_backend_config
 from backend.models import (
     AddOnRecord,
+    ClaimNoteRecord,
     ClaimRecord,
     ClaimStepRecord,
     CompanyRecord,
     CustomerRecord,
+    HandlerInboxItemRecord,
     HandlerRecord,
+    PaymentRecord,
     PlanRecord,
     PolicyRecord,
 )
@@ -24,11 +28,16 @@ from backend.schemas import (
     ClaimDetail,
     ClaimDocument,
     ClaimItem,
+    ClaimNoteDetail,
     ClaimStep,
     ClaimSummary,
     ConfigResponse,
     CustomerDetail,
     HandlerDetail,
+    HandlerInboxItemDetail,
+    InboxKind,
+    InboxStatus,
+    PaymentDetail,
     PlanDetails,
     PolicyDetail,
     PreviousClaim,
@@ -37,7 +46,7 @@ from backend.schemas import (
 
 
 def get_config_response() -> ConfigResponse:
-    """Return the active file and model configuration."""
+    """Return the active file, model, database, and concurrency configuration."""
     b_cfg = get_backend_config()
     a_cfg = get_agent_config()
     return ConfigResponse(
@@ -50,10 +59,58 @@ def get_config_response() -> ConfigResponse:
         handlers_file=b_cfg.handlers_file,
         company_file=b_cfg.company_file,
         default_model=a_cfg.default_model,
-        queue_model_name=a_cfg.queue_model_name,
         claim_model_name=a_cfg.claim_model_name,
-        queue_reasoning_effort=a_cfg.queue_reasoning_effort,
         claim_reasoning_effort=a_cfg.claim_reasoning_effort,
+        max_concurrency=b_cfg.max_concurrency,
+        database_backend="postgres" if b_cfg.database_url else "sqlite",
+        agent_service_url=b_cfg.agent_service_url,
+    )
+
+
+def payment_to_detail(row: PaymentRecord) -> PaymentDetail:
+    """Convert a PaymentRecord ORM row into a PaymentDetail schema."""
+    return PaymentDetail(
+        claim_id=row.claim_id,
+        amount=row.amount,
+        approved_by=row.approved_by,
+        approved_by_name=row.approved_by_name,
+        handler_note=row.handler_note,
+        paid_at=row.paid_at,
+    )
+
+
+def note_to_detail(row: ClaimNoteRecord) -> ClaimNoteDetail:
+    """Convert a ClaimNoteRecord ORM row into a ClaimNoteDetail schema."""
+    return ClaimNoteDetail(
+        id=row.id,
+        claim_id=row.claim_id,
+        handler_id=row.handler_id,
+        handler_name=row.handler_name,
+        action=row.action,
+        note=row.note,
+        created_at=row.created_at,
+    )
+
+
+def inbox_item_to_detail(row: HandlerInboxItemRecord) -> HandlerInboxItemDetail:
+    """Convert a HandlerInboxItemRecord ORM row into a HandlerInboxItemDetail schema."""
+    kind = cast(InboxKind, "question" if row.kind == "question" else "approval")
+    status = cast(InboxStatus, "resolved" if row.status == "resolved" else "pending")
+    return HandlerInboxItemDetail(
+        id=row.id,
+        claim_id=row.claim_id,
+        kind=kind,
+        status=status,
+        prompt_title=row.prompt_title,
+        prompt_body=row.prompt_body,
+        proposed_payout=row.proposed_payout,
+        policy_section=row.policy_section,
+        resolution_action=row.resolution_action,
+        handler_id=row.handler_id,
+        handler_name=row.handler_name,
+        handler_note=row.handler_note,
+        created_at=row.created_at,
+        resolved_at=row.resolved_at,
     )
 
 
@@ -61,6 +118,8 @@ def claim_to_summary(row: ClaimRecord) -> ClaimSummary:
     """Convert a ClaimRecord ORM row into a ClaimSummary schema."""
     return ClaimSummary(
         claim_id=row.claim_id,
+        tier=row.tier,
+        thread_id=row.thread_id or row.claim_id,
         policy_id=row.policy_id,
         customer_id=row.customer_id,
         claim_type=row.claim_type,
@@ -77,19 +136,40 @@ def claim_to_summary(row: ClaimRecord) -> ClaimSummary:
         payment_status=row.payment_status,
         amount_paid=row.amount_paid,
         signed_off_by=row.signed_off_by,
+        signed_off_at=row.signed_off_at,
+        handler_note=row.handler_note,
         attempts=row.attempts,
         sections_read=json.loads(row.sections_read_json or "[]"),
+        updated_at=row.updated_at,
     )
 
 
 def claim_to_detail(session: Session, row: ClaimRecord) -> ClaimDetail:
-    """Convert a ClaimRecord ORM row and its steps into a ClaimDetail schema."""
+    """Convert a ClaimRecord ORM row and related logs into a ClaimDetail schema."""
     steps = list(
         session.scalars(
             select(ClaimStepRecord)
             .where(ClaimStepRecord.claim_id == row.claim_id)
             .order_by(ClaimStepRecord.step_number)
         )
+    )
+    notes = list(
+        session.scalars(
+            select(ClaimNoteRecord)
+            .where(ClaimNoteRecord.claim_id == row.claim_id)
+            .order_by(ClaimNoteRecord.id)
+        )
+    )
+    pending_inbox = session.scalar(
+        select(HandlerInboxItemRecord)
+        .where(
+            HandlerInboxItemRecord.claim_id == row.claim_id,
+            HandlerInboxItemRecord.status == "pending",
+        )
+        .order_by(desc(HandlerInboxItemRecord.id))
+    )
+    payment_row = session.scalar(
+        select(PaymentRecord).where(PaymentRecord.claim_id == row.claim_id)
     )
     items = [ClaimItem.model_validate(item) for item in json.loads(row.items_json)]
     documents = [
@@ -109,6 +189,11 @@ def claim_to_detail(session: Session, row: ClaimRecord) -> ClaimDetail:
         items=items,
         documents=documents,
         steps=step_models,
+        notes=[note_to_detail(n) for n in notes],
+        pending_inbox_item=(
+            inbox_item_to_detail(pending_inbox) if pending_inbox is not None else None
+        ),
+        payment=payment_to_detail(payment_row) if payment_row is not None else None,
     )
 
 
@@ -130,6 +215,23 @@ def get_claim_detail(session: Session, claim_id: str) -> ClaimDetail:
     """Return the full detail for a single claim."""
     claim = get_claim_or_404(session, claim_id)
     return claim_to_detail(session, claim)
+
+
+def list_payments(session: Session) -> list[PaymentDetail]:
+    """Return all recorded single-payout entries ordered newest first."""
+    rows = session.scalars(select(PaymentRecord).order_by(desc(PaymentRecord.paid_at)))
+    return [payment_to_detail(row) for row in rows]
+
+
+def list_inbox_items(session: Session) -> list[HandlerInboxItemDetail]:
+    """Return all handler inbox items ordered pending first, newest first."""
+    rows = list(
+        session.scalars(
+            select(HandlerInboxItemRecord).order_by(desc(HandlerInboxItemRecord.id))
+        )
+    )
+    rows.sort(key=lambda r: 0 if r.status == "pending" else 1)
+    return [inbox_item_to_detail(row) for row in rows]
 
 
 def get_policy_detail(session: Session, policy_id: str) -> PolicyDetail:

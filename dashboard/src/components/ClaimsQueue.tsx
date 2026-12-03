@@ -1,73 +1,200 @@
 import { useState } from "react";
 import { formatUsd } from "../api";
-import type { ClaimStatus, ClaimSummary, TodoItem } from "../types";
+import type { ClaimStatus, ClaimSummary, ClaimTier } from "../types";
 import {
   type BadgeVariant,
   ClaimStatusBadge,
+  ClaimTierBadge,
   ClaimTypeBadge,
   DecisionBadge,
 } from "./StatusBadge";
-import { TodoListPanel } from "./TodoListPanel";
 
-type FilterValue = "all" | ClaimStatus;
+type StatusFilter = "all" | ClaimStatus;
+type TierFilter = "all" | ClaimTier;
 
-const STATUS_METRICS: {
-  status: ClaimStatus;
-  label: string;
-  variant: BadgeVariant;
-}[] = [
-  { status: "waiting", label: "Waiting", variant: "indigo" },
-  { status: "in_progress", label: "In progress", variant: "cyan" },
-  {
-    status: "waiting_for_sign_off",
-    label: "Waiting for sign-off",
-    variant: "amber",
-  },
-  { status: "decided", label: "Decided", variant: "emerald" },
-  { status: "left_for_handler", label: "Left for handler", variant: "rose" },
-];
-
-const FILTER_OPTIONS: {
-  value: FilterValue;
+const STATUS_FILTERS: {
+  value: StatusFilter;
   label: string;
   variant: BadgeVariant;
 }[] = [
   { value: "all", label: "All", variant: "indigo" },
-  ...STATUS_METRICS.map((item) => ({
-    value: item.status,
-    label: item.label,
-    variant: item.variant,
-  })),
+  { value: "waiting", label: "Waiting", variant: "indigo" },
+  { value: "in_progress", label: "In progress", variant: "cyan" },
+  { value: "waiting_for_sign_off", label: "Sign-off", variant: "amber" },
+  { value: "waiting_for_handler", label: "Question", variant: "amber" },
+  { value: "decided", label: "Decided", variant: "emerald" },
+  { value: "left_for_handler", label: "Escalated", variant: "rose" },
+];
+
+const TIER_FILTERS: { value: TierFilter; label: string }[] = [
+  { value: "all", label: "All tiers" },
+  { value: "standard", label: "Standard (25)" },
+  { value: "hard", label: "Hard (25)" },
+  { value: "even_harder", label: "Complex (25)" },
 ];
 
 export interface ClaimsQueueProps {
   claims: ClaimSummary[];
-  todos: TodoItem[];
-  runSummary: string;
   selectedClaimId: string | null;
-  isRunningQueue: boolean;
+  checkedIds: string[];
+  isDispatching: boolean;
   onSelectClaim: (claimId: string) => void;
-  onRunAllWaiting: (cap: number) => void;
-  onResetQueue: () => void;
+  onToggleChecked: (claimId: string) => void;
+  onSetCheckedIds: (claimIds: string[]) => void;
+  onRunSelected: (claimIds: string[]) => void;
+  onRunBatch: (limit: number) => void;
+  onResetSelected: (claimIds: string[]) => void;
+  onResetAll: () => void;
+}
+
+function QueueTable({
+  claims,
+  selectedClaimId,
+  checkedSet,
+  allVisibleChecked,
+  onToggleAllVisible,
+  onToggleChecked,
+  onSelectClaim,
+}: Readonly<{
+  claims: ClaimSummary[];
+  selectedClaimId: string | null;
+  checkedSet: Set<string>;
+  allVisibleChecked: boolean;
+  onToggleAllVisible: () => void;
+  onToggleChecked: (claimId: string) => void;
+  onSelectClaim: (claimId: string) => void;
+}>) {
+  return (
+    <div className="table-scroll queue-table-wrap">
+      <table className="data-table queue-table">
+        <thead>
+          <tr>
+            <th scope="col" className="check-col">
+              <input
+                type="checkbox"
+                aria-label="Select all visible claims"
+                checked={allVisibleChecked}
+                onChange={onToggleAllVisible}
+              />
+            </th>
+            <th scope="col">Claim</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Type</th>
+            <th scope="col">Status</th>
+            <th scope="col">Decision</th>
+            <th scope="col" className="amount-cell">
+              Claimed
+            </th>
+            <th scope="col" className="amount-cell">
+              Payout
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {claims.map((claim) => {
+            const isSelected = claim.claim_id === selectedClaimId;
+            const isChecked = checkedSet.has(claim.claim_id);
+            return (
+              <tr
+                key={claim.claim_id}
+                className={`queue-row ${isSelected ? "selected" : ""}`}
+              >
+                <td data-label="Select" className="check-col">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${claim.claim_id}`}
+                    checked={isChecked}
+                    onChange={() => {
+                      onToggleChecked(claim.claim_id);
+                    }}
+                  />
+                </td>
+                <td data-label="Claim">
+                  <button
+                    type="button"
+                    className="claim-select-btn"
+                    onClick={() => {
+                      onSelectClaim(claim.claim_id);
+                    }}
+                  >
+                    {claim.claim_id}
+                  </button>
+                </td>
+                <td data-label="Tier">
+                  <ClaimTierBadge tier={claim.tier} />
+                </td>
+                <td data-label="Type">
+                  <ClaimTypeBadge claimType={claim.claim_type} />
+                </td>
+                <td data-label="Status">
+                  <ClaimStatusBadge status={claim.status} />
+                </td>
+                <td data-label="Decision">
+                  <DecisionBadge decision={claim.decision} />
+                </td>
+                <td data-label="Claimed" className="amount-cell">
+                  {formatUsd(claim.amount_claimed)}
+                </td>
+                <td data-label="Payout" className="amount-cell">
+                  {claim.payout !== null ? formatUsd(claim.payout) : "—"}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 export function ClaimsQueue({
   claims,
-  todos,
-  runSummary,
   selectedClaimId,
-  isRunningQueue,
+  checkedIds,
+  isDispatching,
   onSelectClaim,
-  onRunAllWaiting,
-  onResetQueue,
+  onToggleChecked,
+  onSetCheckedIds,
+  onRunSelected,
+  onRunBatch,
+  onResetSelected,
+  onResetAll,
 }: Readonly<ClaimsQueueProps>) {
-  const [filter, setFilter] = useState<FilterValue>("all");
-  const [cap, setCap] = useState<number>(25);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [tierFilter, setTierFilter] = useState<TierFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [batchLimit, setBatchLimit] = useState<number>(25);
 
-  const filteredClaims =
-    filter === "all" ? claims : claims.filter((c) => c.status === filter);
+  const query = searchQuery.trim().toLowerCase();
+  const filteredClaims = claims.filter((c) => {
+    if (statusFilter !== "all" && c.status !== statusFilter) return false;
+    if (tierFilter !== "all" && c.tier !== tierFilter) return false;
+    if (!query) return true;
+    return (
+      c.claim_id.toLowerCase().includes(query) ||
+      c.policy_id.toLowerCase().includes(query) ||
+      c.summary.toLowerCase().includes(query)
+    );
+  });
 
   const waitingCount = claims.filter((c) => c.status === "waiting").length;
+  const checkedSet = new Set(checkedIds);
+  const allVisibleChecked =
+    filteredClaims.length > 0 &&
+    filteredClaims.every((c) => checkedSet.has(c.claim_id));
+
+  const handleToggleAllVisible = () => {
+    if (allVisibleChecked) {
+      const visibleSet = new Set(filteredClaims.map((c) => c.claim_id));
+      onSetCheckedIds(checkedIds.filter((id) => !visibleSet.has(id)));
+    } else {
+      const merged = new Set([
+        ...checkedIds,
+        ...filteredClaims.map((c) => c.claim_id),
+      ]);
+      onSetCheckedIds(Array.from(merged));
+    }
+  };
 
   return (
     <section className="panel" aria-label="Claims Queue">
@@ -75,79 +202,83 @@ export function ClaimsQueue({
         <div>
           <h2>Claims Queue</h2>
           <p className="brand-subtitle">
-            {String(claims.length)} total claims in queue
+            Showing {String(filteredClaims.length)} of {String(claims.length)}{" "}
+            total claims
           </p>
         </div>
         <div className="topbar-controls">
-          <label htmlFor="run-cap-select" className="brand-subtitle">
-            Cap:
-          </label>
           <select
-            id="run-cap-select"
+            id="batch-limit-select"
             className="handler-select"
-            aria-label="Run cap"
-            value={String(cap)}
-            disabled={isRunningQueue}
+            aria-label="Batch run size"
+            value={String(batchLimit)}
+            disabled={isDispatching}
             onChange={(e) => {
-              setCap(Number(e.target.value));
+              setBatchLimit(Number(e.target.value));
             }}
           >
             <option value="5">5 claims</option>
             <option value="10">10 claims</option>
-            <option value="25">All waiting (25)</option>
+            <option value="25">25 parallel</option>
+            <option value="75">All waiting (75)</option>
           </select>
           <button
             type="button"
-            className="btn-secondary"
-            disabled={isRunningQueue}
-            onClick={onResetQueue}
+            className="btn-primary"
+            disabled={isDispatching || waitingCount === 0}
+            onClick={() => {
+              onRunBatch(batchLimit);
+            }}
           >
-            Reset Queue
+            Run Batch ({String(Math.min(batchLimit, waitingCount))})
           </button>
           <button
             type="button"
-            className="btn-primary"
-            disabled={isRunningQueue || waitingCount === 0}
-            onClick={() => {
-              onRunAllWaiting(cap);
-            }}
+            className="btn-secondary"
+            disabled={isDispatching}
+            onClick={onResetAll}
           >
-            {isRunningQueue
-              ? "Running Queue..."
-              : `Run All Waiting (${String(waitingCount)})`}
+            Reset All
           </button>
         </div>
       </div>
 
-      <div className="metrics-row">
-        {STATUS_METRICS.map((item) => {
-          const count = claims.filter((c) => c.status === item.status).length;
-          return (
-            <div
-              key={item.status}
-              className={`metric-card metric-${item.variant}`}
-            >
-              <div className="metric-label">
-                <span className="badge-dot" aria-hidden="true" />
-                <span>{item.label}</span>
-              </div>
-              <div className="metric-value">{String(count)}</div>
-            </div>
-          );
-        })}
+      <div className="queue-toolbar">
+        <input
+          type="search"
+          className="search-input"
+          aria-label="Search claims"
+          placeholder="Search claim ID, policy, or summary..."
+          value={searchQuery}
+          onChange={(e) => {
+            setSearchQuery(e.target.value);
+          }}
+        />
+        <select
+          className="handler-select"
+          aria-label="Filter by tier"
+          value={tierFilter}
+          onChange={(e) => {
+            setTierFilter(e.target.value as TierFilter);
+          }}
+        >
+          {TIER_FILTERS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
       </div>
 
-      <TodoListPanel todos={todos} summary={runSummary} />
-
       <div className="filter-tabs" role="group" aria-label="Filter queue">
-        {FILTER_OPTIONS.map((option) => (
+        {STATUS_FILTERS.map((option) => (
           <button
             key={option.value}
             type="button"
-            className={`filter-pill pill-${option.variant} ${filter === option.value ? "active" : ""}`}
-            aria-pressed={filter === option.value}
+            className={`filter-pill pill-${option.variant} ${statusFilter === option.value ? "active" : ""}`}
+            aria-pressed={statusFilter === option.value}
             onClick={() => {
-              setFilter(option.value);
+              setStatusFilter(option.value);
             }}
           >
             {option.value !== "all" ? (
@@ -158,66 +289,58 @@ export function ClaimsQueue({
         ))}
       </div>
 
-      <div className="table-scroll">
-        <table className="data-table queue-table">
-          <thead>
-            <tr>
-              <th scope="col">Claim</th>
-              <th scope="col">Policy</th>
-              <th scope="col">Type</th>
-              <th scope="col">Status</th>
-              <th scope="col">Decision</th>
-              <th scope="col" className="amount-cell">
-                Claimed
-              </th>
-              <th scope="col" className="amount-cell">
-                Payout
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredClaims.map((claim) => {
-              const isSelected = claim.claim_id === selectedClaimId;
-              return (
-                <tr
-                  key={claim.claim_id}
-                  className={`queue-row ${isSelected ? "selected" : ""}`}
-                >
-                  <td data-label="Claim">
-                    <button
-                      type="button"
-                      className="claim-select-btn"
-                      onClick={() => {
-                        onSelectClaim(claim.claim_id);
-                      }}
-                    >
-                      {claim.claim_id}
-                    </button>
-                  </td>
-                  <td data-label="Policy" className="mono-num">
-                    {claim.policy_id}
-                  </td>
-                  <td data-label="Type">
-                    <ClaimTypeBadge claimType={claim.claim_type} />
-                  </td>
-                  <td data-label="Status">
-                    <ClaimStatusBadge status={claim.status} />
-                  </td>
-                  <td data-label="Decision">
-                    <DecisionBadge decision={claim.decision} />
-                  </td>
-                  <td data-label="Claimed" className="amount-cell">
-                    {formatUsd(claim.amount_claimed)}
-                  </td>
-                  <td data-label="Payout" className="amount-cell">
-                    {claim.payout !== null ? formatUsd(claim.payout) : "—"}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+      {checkedIds.length > 0 ? (
+        <div
+          className="selection-bar"
+          role="region"
+          aria-label="Selected claims"
+        >
+          <span className="mono-num selection-count">
+            {String(checkedIds.length)} selected
+          </span>
+          <div className="topbar-controls">
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={isDispatching}
+              onClick={() => {
+                onRunSelected(checkedIds);
+              }}
+            >
+              Run Selected ({String(checkedIds.length)})
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={isDispatching}
+              onClick={() => {
+                onResetSelected(checkedIds);
+              }}
+            >
+              Reset Selected ({String(checkedIds.length)})
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                onSetCheckedIds([]);
+              }}
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <QueueTable
+        claims={filteredClaims}
+        selectedClaimId={selectedClaimId}
+        checkedSet={checkedSet}
+        allVisibleChecked={allVisibleChecked}
+        onToggleAllVisible={handleToggleAllVisible}
+        onToggleChecked={onToggleChecked}
+        onSelectClaim={onSelectClaim}
+      />
     </section>
   );
 }

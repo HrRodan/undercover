@@ -1,0 +1,89 @@
+"""Standalone FastAPI service hosting the parallel UnderCover Claim Agent."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+from agent.checkpointer import close_checkpointer, get_checkpointer
+from agent.runner import get_runner
+
+
+class StartRunsRequest(BaseModel):
+    """Request body listing claim IDs to run in parallel."""
+
+    claim_ids: list[str]
+
+
+class ResumeClaimRequest(BaseModel):
+    """Request body carrying a handler's Inbox response to resume a paused claim."""
+
+    action: str
+    handler_id: str
+    handler_name: str
+    note: str
+    inbox_item_id: int
+
+
+class ResetThreadsRequest(BaseModel):
+    """Request body listing claim IDs whose checkpoints should be deleted."""
+
+    claim_ids: list[str]
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Initialize the checkpointer and trigger startup recovery on service start."""
+    get_checkpointer()
+    get_runner().recover_pending_claims()
+    yield
+    close_checkpointer()
+
+
+app = FastAPI(title="UnderCover Agent Service", lifespan=lifespan)
+
+
+@app.get("/health", operation_id="agent_health")
+def agent_health() -> dict[str, Any]:
+    """Return Agent Service liveness, active workers, and max concurrency."""
+    return get_runner().get_status()
+
+
+@app.post("/runs", operation_id="start_claim_runs")
+def start_claim_runs(payload: StartRunsRequest) -> dict[str, Any]:
+    """Dispatch the requested claim IDs across up to 25 parallel worker threads."""
+    accepted = get_runner().submit_claims(payload.claim_ids)
+    return {"status": "accepted", "claim_ids": accepted}
+
+
+@app.post("/claims/{claim_id}/resume", operation_id="resume_claim_run")
+def resume_claim_run(claim_id: str, payload: ResumeClaimRequest) -> dict[str, Any]:
+    """Resume a paused LangGraph claim thread using the handler's Inbox response."""
+    accepted = get_runner().submit_resume(claim_id, payload.model_dump())
+    return {
+        "status": "accepted" if accepted else "already_running",
+        "claim_id": claim_id,
+    }
+
+
+@app.post("/claims/{claim_id}/reset", operation_id="reset_claim_thread")
+def reset_claim_thread(claim_id: str) -> dict[str, Any]:
+    """Delete saved LangGraph checkpoints for a single claim thread."""
+    deleted = get_runner().reset_threads([claim_id])
+    return {"status": "ok", "deleted": deleted}
+
+
+@app.post("/reset", operation_id="reset_all_threads")
+def reset_all_threads(payload: ResetThreadsRequest) -> dict[str, Any]:
+    """Delete saved LangGraph checkpoints for the provided claim IDs."""
+    deleted = get_runner().reset_threads(payload.claim_ids)
+    return {"status": "ok", "deleted": deleted}
+
+
+@app.post("/recover", operation_id="recover_claims")
+def recover_claims() -> dict[str, Any]:
+    """Recover any claims interrupted by a restart or answered while offline."""
+    recovered = get_runner().recover_pending_claims()
+    return {"status": "ok", "recovered": recovered}

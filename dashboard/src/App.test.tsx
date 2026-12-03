@@ -5,219 +5,20 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { formatClaimType, formatUsd } from "./api";
 import type {
+  AgentStatusResponse,
   ClaimDetail,
   ClaimSummary,
   CustomerDetail,
   HandlerDetail,
+  HandlerInboxItem,
+  PaymentDetail,
   PolicyDetail,
 } from "./types";
 
-const CLAIM_1001_SUMMARY: ClaimSummary = {
-  claim_id: "CLM-1001",
-  policy_id: "POL-2001",
-  customer_id: "CUS-3001",
-  claim_type: "trip_delay",
-  submitted_on: "2026-06-24",
-  incident_date: "2026-06-18",
-  incident_location: "Rome, Italy",
-  summary: "Flight home canceled by the airline",
-  amount_claimed: 420.0,
-  status: "waiting",
-  decision: null,
-  payout: null,
-  policy_section: null,
-  reason: null,
-  payment_status: "unpaid",
-  amount_paid: 0.0,
-  signed_off_by: null,
-  attempts: 0,
-  sections_read: [],
-};
-
-const CLAIM_1003_SUMMARY: ClaimSummary = {
-  claim_id: "CLM-1003",
-  policy_id: "POL-2003",
-  customer_id: "CUS-3003",
-  claim_type: "emergency_medical",
-  submitted_on: "2026-07-06",
-  incident_date: "2026-06-27",
-  incident_location: "Lisbon, Portugal",
-  summary: "Hospital visit abroad after a fall",
-  amount_claimed: 3800.0,
-  status: "waiting_for_sign_off",
-  decision: "approve",
-  payout: 3750.0,
-  policy_section: "Section 7: Emergency Medical",
-  reason: "Covered emergency medical claim less $50 deductible.",
-  payment_status: "pending_sign_off",
-  amount_paid: 0.0,
-  signed_off_by: null,
-  attempts: 0,
-  sections_read: ["Policy Wording — Emergency Medical"],
-};
-
-const SAMPLE_CLAIMS: ClaimSummary[] = [CLAIM_1001_SUMMARY, CLAIM_1003_SUMMARY];
-
-const CLAIM_1001_DETAIL: ClaimDetail = {
-  ...CLAIM_1001_SUMMARY,
-  story: "My flight home from Rome was canceled by Meridian Air.",
-  items: [
-    {
-      description: "Airport hotel, one night",
-      category: "accommodation",
-      amount: 245.0,
-    },
-    {
-      description: "Dinner and breakfast",
-      category: "meals",
-      amount: 95.0,
-    },
-    {
-      description: "Taxis",
-      category: "transport",
-      amount: 80.0,
-    },
-  ],
-  documents: [
-    {
-      name: "Meridian Air cancellation notice",
-      type: "carrier_report",
-      content: "Flight MA 611 canceled due to crew availability.",
-    },
-  ],
-  steps: [],
-};
-
-const CLAIM_1001_DECIDED: ClaimDetail = {
-  ...CLAIM_1001_DETAIL,
-  status: "decided",
-  decision: "approve",
-  payout: 420.0,
-  policy_section: "Section 3: Trip Delay",
-  reason: "Covered 19-hour delay under Section 3.",
-  payment_status: "paid",
-  amount_paid: 420.0,
-  sections_read: [
-    "Policy Wording — Trip Delay",
-    "Claims Manual — 7. Interpretation notes",
-  ],
-  steps: [
-    {
-      step_number: 1,
-      message: "Reading claim CLM-1001",
-      created_at: "2026-06-24T10:00:00Z",
-    },
-    {
-      step_number: 2,
-      message: "Recording decision: approve ($420.00)",
-      created_at: "2026-06-24T10:00:02Z",
-    },
-  ],
-};
-
-const CLAIM_1003_DETAIL: ClaimDetail = {
-  ...CLAIM_1003_SUMMARY,
-  story: "I slipped on wet cobblestones in Lisbon and fractured my wrist.",
-  items: [
-    {
-      description: "Emergency room visit and cast",
-      category: "medical",
-      amount: 3800.0,
-    },
-  ],
-  documents: [
-    {
-      name: "Hospital itemized bill",
-      type: "invoice",
-      content: "Hospital Santa Clara total $3,800.00.",
-    },
-  ],
-  steps: [
-    {
-      step_number: 1,
-      message: "Reading claim CLM-1003",
-      created_at: "2026-07-06T10:00:00Z",
-    },
-    {
-      step_number: 2,
-      message: "Payment of $3,750.00 held pending handler sign-off",
-      created_at: "2026-07-06T10:00:03Z",
-    },
-  ],
-};
-
-const CLAIM_1003_SIGNED: ClaimDetail = {
-  ...CLAIM_1003_DETAIL,
-  status: "decided",
-  payment_status: "paid",
-  amount_paid: 3750.0,
-  signed_off_by: "HND-01",
-};
-
-const SAMPLE_POLICY: PolicyDetail = {
-  policy_id: "POL-2001",
-  customer_id: "CUS-3001",
-  plan: "premium",
-  add_ons: [],
-  purchased_on: "2026-04-22",
-  sold_through: "Meridian Air checkout",
-  trip: {
-    destination: "Rome, Italy",
-    departs_on: "2026-06-10",
-    returns_on: "2026-06-18",
-    trip_cost: 3100.0,
-  },
-  travelers: ["Maya Patel"],
-  status: "active",
-  plan_details: {
-    plan: "premium",
-    name: "UnderCover Premium",
-    trip_cancellation_max: 5000.0,
-    trip_delay_waiting_hours: 6,
-    trip_delay_max: 800.0,
-    baggage_delay_waiting_hours: 12,
-    baggage_delay_max: 300.0,
-    baggage_max: 1500.0,
-    per_item_limit: 300.0,
-    passport_max: 250.0,
-    emergency_medical_max: 100000.0,
-    deductible: 50.0,
-    deductible_applies_to: ["baggage", "emergency_medical"],
-  },
-  add_on_details: [],
-};
-
-const SAMPLE_CUSTOMER: CustomerDetail = {
-  customer_id: "CUS-3001",
-  name: "Maya Patel",
-  email: "maya.patel@example.com",
-  phone: "+1 201 555 0143",
-  date_of_birth: "1988-03-14",
-  address: {
-    street: "48 Wayne Street",
-    city: "Jersey City",
-    state: "NJ",
-    zip: "07302",
-  },
-  customer_since: "2023-04-11",
-  previous_claims: [
-    {
-      claim_id: "CLM-0412",
-      filed_on: "2024-08-19",
-      incident_date: "2024-08-09",
-      claim_type: "baggage_delay",
-      summary: "Checked bag arrived 30 hours late in Lisbon",
-      outcome: "approved",
-      amount_paid: 140.0,
-    },
-  ],
-};
-
-const SAMPLE_HANDLERS: HandlerDetail[] = [
+const MOCK_HANDLERS: HandlerDetail[] = [
   {
     handler_id: "HND-01",
     name: "Dana Whitfield",
@@ -226,224 +27,489 @@ const SAMPLE_HANDLERS: HandlerDetail[] = [
     can_approve_over_limit: true,
   },
   {
-    handler_id: "HND-02",
-    name: "Marcus Oyelaran",
-    role: "Claims Handler",
-    email: "marcus@undercover.example",
+    handler_id: "HND-04",
+    name: "Lukas Weber",
+    role: "Senior Claims Handler",
+    email: "lukas@undercover.example",
     can_approve_over_limit: true,
   },
 ];
 
-const MOCK_ROUTES: Record<string, unknown> = {
-  "GET /api/claims": SAMPLE_CLAIMS,
-  "POST /api/claims/reset": SAMPLE_CLAIMS,
-  "GET /api/handlers": SAMPLE_HANDLERS,
-  "GET /api/instructions": {
-    instructions: "You are the UnderCover Agent. Follow the wording.",
-    queue_instructions:
-      "You are the UnderCover Master Queue Agent. Plan the queue.",
-    claim_instructions:
-      "You are an UnderCover Claim Subagent. Decide one claim.",
-  },
-  "GET /api/policy-wording": {
-    version: "2026.1",
-    content: "# UnderCover Travel Insurance: Policy Wording",
-  },
-  "GET /api/claims-manual": {
-    version: "2026.2",
-    content: "# UnderCover Claims Handling Manual",
-  },
-  "GET /api/queue-run": {
-    status: "idle",
-    cap: 25,
-    summary: "",
-    target_claims: [],
-    todos: [],
-  },
-  "POST /api/queue/run": {
-    status: "completed",
-    cap: 5,
-    summary: "Worked 1 waiting claim.",
-    target_claims: ["CLM-1001", "CLM-1002", "CLM-1004", "CLM-1005"],
-    todos: [
-      {
-        claim_id: "CLM-1001",
-        description: "Decide claim CLM-1001",
-        status: "done",
-        result_summary: "CLM-1001: approve ($420.00)",
-      },
-      {
-        claim_id: "CLM-1002",
-        description: "Decide claim CLM-1002",
-        status: "left_for_handler",
-        result_summary: "CLM-1002: failed twice; left for a handler.",
-      },
-      {
-        claim_id: "CLM-1004",
-        description: "Decide claim CLM-1004",
-        status: "in_progress",
-        result_summary: "Working claim",
-      },
-      {
-        claim_id: "CLM-1005",
-        description: "Decide claim CLM-1005",
-        status: "to_do",
-        result_summary: "",
-      },
-    ],
-  },
-  "GET /api/claims/CLM-1001": CLAIM_1001_DETAIL,
-  "POST /api/claims/CLM-1001/run": CLAIM_1001_DECIDED,
-  "GET /api/claims/CLM-1003": CLAIM_1003_DETAIL,
-  "POST /api/claims/CLM-1003/sign-off": CLAIM_1003_SIGNED,
-  "GET /api/policies/POL-2001": SAMPLE_POLICY,
-  "GET /api/policies/POL-2003": SAMPLE_POLICY,
-  "GET /api/customers/CUS-3001": SAMPLE_CUSTOMER,
-  "GET /api/customers/CUS-3003": SAMPLE_CUSTOMER,
+const MOCK_INBOX_APPROVAL: HandlerInboxItem = {
+  id: 1,
+  claim_id: "CLM-1003",
+  kind: "approval",
+  status: "pending",
+  prompt_title: "Approve payout for CLM-1003 ($3,750.00)",
+  prompt_body: "Emergency fracture reduction covered less $50 deductible.",
+  proposed_payout: 3750,
+  policy_section: "Section 7: Emergency Medical",
+  resolution_action: null,
+  handler_id: null,
+  handler_name: null,
+  handler_note: null,
+  created_at: "2026-12-03T20:00:00Z",
+  resolved_at: null,
 };
 
-function createMockFetch() {
-  let clm1001Decided = false;
-  return vi.fn((url: string, init?: RequestInit) => {
-    const method = init?.method ?? "GET";
-    const key = `${method} ${url}`;
-    if (key === "POST /api/queue/run") {
-      clm1001Decided = true;
-    }
-    if (key === "GET /api/claims/CLM-1001" && clm1001Decided) {
-      return Promise.resolve(new Response(JSON.stringify(CLAIM_1001_DECIDED)));
-    }
-    const payload = MOCK_ROUTES[key];
-    if (payload !== undefined) {
-      return Promise.resolve(new Response(JSON.stringify(payload)));
-    }
-    return Promise.resolve(new Response("Not found", { status: 404 }));
+const MOCK_INBOX_QUESTION: HandlerInboxItem = {
+  id: 2,
+  claim_id: "CLM-1201",
+  kind: "question",
+  status: "pending",
+  prompt_title: "Agent question on CLM-1201",
+  prompt_body: "Should we accept the hotel invoice photocopy?",
+  proposed_payout: null,
+  policy_section: null,
+  resolution_action: null,
+  handler_id: null,
+  handler_name: null,
+  handler_note: null,
+  created_at: "2026-12-03T20:05:00Z",
+  resolved_at: null,
+};
+
+const MOCK_CLAIMS: ClaimSummary[] = [
+  {
+    claim_id: "CLM-1001",
+    tier: "standard",
+    thread_id: "CLM-1001",
+    policy_id: "POL-2001",
+    customer_id: "CUS-3001",
+    claim_type: "trip_delay",
+    submitted_on: "2026-08-29",
+    incident_date: "2026-08-28",
+    incident_location: "Lisbon",
+    summary: "Overnight hotel after canceled flight",
+    amount_claimed: 420,
+    status: "waiting",
+    decision: null,
+    payout: null,
+    policy_section: null,
+    reason: null,
+    payment_status: "unpaid",
+    amount_paid: 0,
+    signed_off_by: null,
+    signed_off_at: null,
+    handler_note: null,
+    attempts: 0,
+    sections_read: [],
+    updated_at: null,
+  },
+  {
+    claim_id: "CLM-1003",
+    tier: "standard",
+    thread_id: "CLM-1003",
+    policy_id: "POL-2003",
+    customer_id: "CUS-3003",
+    claim_type: "emergency_medical",
+    submitted_on: "2026-09-02",
+    incident_date: "2026-09-01",
+    incident_location: "Lisbon",
+    summary: "Fractured wrist in hospital",
+    amount_claimed: 3800,
+    status: "waiting_for_sign_off",
+    decision: "approve",
+    payout: 3750,
+    policy_section: "Section 7: Emergency Medical",
+    reason: "Emergency fracture reduction covered less $50 deductible.",
+    payment_status: "pending_sign_off",
+    amount_paid: 0,
+    signed_off_by: null,
+    signed_off_at: null,
+    handler_note: null,
+    attempts: 0,
+    sections_read: ["Policy Wording — 7. Emergency Medical"],
+    updated_at: "2026-12-03T20:00:00Z",
+  },
+  {
+    claim_id: "CLM-1201",
+    tier: "hard",
+    thread_id: "CLM-1201",
+    policy_id: "POL-2201",
+    customer_id: "CUS-3201",
+    claim_type: "baggage",
+    submitted_on: "2026-09-10",
+    incident_date: "2026-09-09",
+    incident_location: "Zurich",
+    summary: "Damaged suitcase on rail transfer",
+    amount_claimed: 550,
+    status: "waiting_for_handler",
+    decision: null,
+    payout: null,
+    policy_section: null,
+    reason: null,
+    payment_status: "unpaid",
+    amount_paid: 0,
+    signed_off_by: null,
+    signed_off_at: null,
+    handler_note: null,
+    attempts: 0,
+    sections_read: [],
+    updated_at: "2026-12-03T20:05:00Z",
+  },
+];
+
+const MOCK_PAYMENTS: PaymentDetail[] = [
+  {
+    claim_id: "CLM-1005",
+    amount: 243,
+    approved_by: null,
+    approved_by_name: null,
+    handler_note: null,
+    paid_at: "2026-12-03T19:00:00Z",
+  },
+];
+
+const MOCK_AGENT_STATUS: AgentStatusResponse = {
+  status: "ok",
+  active_workers: 0,
+  max_concurrency: 25,
+  active_claims: [],
+};
+
+const MOCK_POLICY: PolicyDetail = {
+  policy_id: "POL-2001",
+  customer_id: "CUS-3001",
+  plan: "premium",
+  add_ons: [],
+  purchased_on: "2026-07-01",
+  sold_through: "direct",
+  trip: {
+    destination: "Portugal",
+    departs_on: "2026-08-21",
+    returns_on: "2026-08-28",
+    trip_cost: 2400,
+  },
+  travelers: ["Maya Patel"],
+  status: "active",
+  plan_details: {
+    plan: "premium",
+    name: "UnderCover Premium",
+    trip_cancellation_max: 5000,
+    trip_delay_waiting_hours: 6,
+    trip_delay_max: 800,
+    baggage_delay_waiting_hours: 12,
+    baggage_delay_max: 400,
+    baggage_max: 2000,
+    per_item_limit: 300,
+    passport_max: 250,
+    emergency_medical_max: 100000,
+    deductible: 50,
+    deductible_applies_to: ["baggage", "emergency_medical"],
+  },
+  add_on_details: [],
+};
+
+const MOCK_CUSTOMER: CustomerDetail = {
+  customer_id: "CUS-3001",
+  name: "Maya Patel",
+  email: "maya@example.com",
+  phone: "555-0100",
+  date_of_birth: "1990-01-01",
+  address: { street: "1 Main St", city: "Boston", state: "MA", zip: "02101" },
+  customer_since: "2022-01-01",
+  previous_claims: [],
+};
+
+function makeDetail(summary: ClaimSummary): ClaimDetail {
+  let pendingInbox: HandlerInboxItem | null = null;
+  if (summary.claim_id === "CLM-1003") {
+    pendingInbox = MOCK_INBOX_APPROVAL;
+  } else if (summary.claim_id === "CLM-1201") {
+    pendingInbox = MOCK_INBOX_QUESTION;
+  }
+  return {
+    ...summary,
+    story: `Customer story for ${summary.claim_id}.`,
+    items: [
+      {
+        description: "Airport hotel, one night",
+        category: "accommodation",
+        amount: summary.amount_claimed,
+      },
+    ],
+    documents: [
+      {
+        name: "Receipt.txt",
+        type: "receipt",
+        content: "Paid in full.",
+      },
+    ],
+    steps: [
+      {
+        step_number: 1,
+        message: `Loaded context for ${summary.claim_id}`,
+        created_at: "2026-12-03T20:00:00Z",
+      },
+    ],
+    notes: [],
+    pending_inbox_item: pendingInbox,
+    payment: null,
+  };
+}
+
+function jsonResponse(data: unknown): Response {
+  return new Response(JSON.stringify(data), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
   });
 }
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
+function resolveRequestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
 
-it("loads the queue, displays full claim details, runs the queue with cap, and shows todos and sections read", async () => {
-  const mockFetch = createMockFetch();
-  vi.stubGlobal("fetch", mockFetch);
+const STATIC_GET_MAP: Record<string, unknown> = {
+  "/api/handlers": MOCK_HANDLERS,
+  "/api/payments": MOCK_PAYMENTS,
+  "/api/agent/status": MOCK_AGENT_STATUS,
+  "/api/instructions": {
+    instructions: "You are the UnderCover Claim Agent.",
+    claim_instructions: "You are the UnderCover Claim Agent.",
+  },
+  "/api/policy-wording": { version: "2026.1", content: "# Policy Wording" },
+  "/api/claims-manual": { version: "2026.2", content: "# Claims Manual" },
+};
 
-  render(<App />);
+function createFetchMock() {
+  let claimsState = [...MOCK_CLAIMS];
+  let inboxState = [MOCK_INBOX_APPROVAL, MOCK_INBOX_QUESTION];
+  const calls: { url: string; method: string; body?: string }[] = [];
 
-  expect(
-    await screen.findByText(/My flight home from Rome was canceled/),
-  ).toBeDefined();
-  expect(screen.getByText("Airport hotel, one night")).toBeDefined();
-  expect(screen.getByText("Meridian Air cancellation notice")).toBeDefined();
-  expect(screen.getByText("UnderCover Premium")).toBeDefined();
-  expect(screen.getByText(/Maya Patel/)).toBeDefined();
-  expect(formatUsd(420)).toBe("$420.00");
-  expect(formatClaimType("trip_delay")).toBe("Trip Delay");
+  const handleGet = (url: string): Response => {
+    if (url === "/api/claims") return jsonResponse(claimsState);
+    if (url === "/api/inbox") return jsonResponse(inboxState);
+    if (url in STATIC_GET_MAP) return jsonResponse(STATIC_GET_MAP[url]);
+    if (url.startsWith("/api/policies/")) return jsonResponse(MOCK_POLICY);
+    if (url.startsWith("/api/customers/")) return jsonResponse(MOCK_CUSTOMER);
+    const cid = url.split("/")[3];
+    const found = claimsState.find((c) => c.claim_id === cid) ?? claimsState[0];
+    return jsonResponse(makeDetail(found));
+  };
 
-  const capSelect = screen.getByLabelText("Cap:");
-  fireEvent.change(capSelect, { target: { value: "5" } });
+  const handleInboxRespond = (url: string, body?: string): Response => {
+    const id = Number(url.split("/")[3]);
+    const parsed = JSON.parse(body ?? "{}") as {
+      action: string;
+      handler_id: string;
+      note: string;
+    };
+    const target = inboxState.find((i) => i.id === id) ?? inboxState[0];
+    const updatedItem: HandlerInboxItem = {
+      ...target,
+      status: "resolved",
+      resolution_action: parsed.action,
+      handler_id: parsed.handler_id,
+      handler_name: "Lukas Weber",
+      handler_note: parsed.note,
+      resolved_at: "2026-12-03T20:10:00Z",
+    };
+    inboxState = inboxState.map((i) => (i.id === id ? updatedItem : i));
+    claimsState = claimsState.map((c) =>
+      c.claim_id === target.claim_id
+        ? { ...c, status: "in_progress", signed_off_by: parsed.handler_id }
+        : c,
+    );
+    const updatedSummary =
+      claimsState.find((c) => c.claim_id === target.claim_id) ?? claimsState[0];
+    return jsonResponse({
+      claim: makeDetail(updatedSummary),
+      inbox_item: updatedItem,
+      agent_notified: true,
+    });
+  };
 
-  const runAllBtn = screen.getByRole("button", {
-    name: "Run All Waiting (1)",
+  const handlePost = (url: string, body?: string): Response => {
+    if (url.startsWith("/api/inbox/") && url.endsWith("/respond")) {
+      return handleInboxRespond(url, body);
+    }
+    if (url === "/api/claims/CLM-1001/reset") {
+      return jsonResponse({
+        claim: makeDetail(claimsState[0]),
+        agent_notified: true,
+      });
+    }
+    if (url.includes("/reset")) {
+      return jsonResponse({ claims: claimsState, agent_notified: true });
+    }
+    return jsonResponse({
+      status: "accepted",
+      claim_ids: ["CLM-1001"],
+      agent_notified: true,
+    });
+  };
+
+  const mockFn = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = resolveRequestUrl(input);
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    calls.push({ url, method, body });
+    return Promise.resolve(
+      method === "POST" ? handlePost(url, body) : handleGet(url),
+    );
   });
-  fireEvent.click(runAllBtn);
 
-  expect(mockFetch).toHaveBeenCalledWith(
-    "/api/queue/run",
-    expect.objectContaining({
-      method: "POST",
-      body: JSON.stringify({ cap: 5 }),
-    }),
-  );
+  return { mockFn, calls };
+}
 
-  expect(
-    await screen.findByText("Recording decision: approve ($420.00)"),
-  ).toBeDefined();
-  expect(screen.getByText("Worked 1 waiting claim.")).toBeDefined();
-  expect(screen.getByText(/Decide claim CLM-1001/)).toBeDefined();
-  expect(screen.getByText(/Decide claim CLM-1002/)).toBeDefined();
-  expect(screen.getByText("Policy Wording — Trip Delay")).toBeDefined();
-  expect(
-    screen.getByText("Claims Manual — 7. Interpretation notes"),
-  ).toBeDefined();
-  expect(
-    screen.getByText("Covered 19-hour delay under Section 3."),
-  ).toBeDefined();
-  expect(screen.getByText("Section 3: Trip Delay")).toBeDefined();
+describe("UnderCover Durable Dashboard", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
 
-  const leftFilter = screen.getByRole("button", { name: "Left for handler" });
-  fireEvent.click(leftFilter);
-  const allFilter = screen.getByRole("button", { name: "All" });
-  fireEvent.click(allFilter);
+  it("renders executive overview, multi-select batch controls, and claim reset", async () => {
+    const { mockFn, calls } = createFetchMock();
+    vi.stubGlobal("fetch", mockFn);
 
-  const rerunBtn = await screen.findByRole("button", { name: "Rerun Agent" });
-  fireEvent.click(rerunBtn);
-  expect(
-    await screen.findByText("Recording decision: approve ($420.00)"),
-  ).toBeDefined();
+    render(<App />);
 
-  const resetBtn = screen.getByRole("button", { name: "Reset Queue" });
-  fireEvent.click(resetBtn);
-  await waitFor(() => {
-    expect(mockFetch).toHaveBeenCalledWith("/api/claims/reset", {
-      method: "POST",
+    await waitFor(() => {
+      expect(screen.getByText("UnderCover")).toBeTruthy();
+      expect(screen.getByText("Showing 3 of 3 total claims")).toBeTruthy();
+    });
+
+    expect(screen.getByText("$243.00")).toBeTruthy();
+    expect(screen.getByText("0 / 25")).toBeTruthy();
+
+    // Filter by tier
+    fireEvent.change(screen.getByLabelText("Filter by tier"), {
+      target: { value: "hard" },
+    });
+    expect(screen.getByText("Showing 1 of 3 total claims")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Filter by tier"), {
+      target: { value: "all" },
+    });
+
+    // Checkbox selection -> Run Selected
+    fireEvent.click(screen.getByLabelText("Select CLM-1001"));
+    expect(screen.getByText("1 selected")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run Selected (1)" }));
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === "/api/claims/run-selected")).toBe(
+        true,
+      );
+    });
+
+    // Individual Reset Claim button
+    fireEvent.click(screen.getByRole("button", { name: "Reset Claim" }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === "/api/claims/CLM-1001/reset")).toBe(
+        true,
+      );
     });
   });
-});
 
-it("allows handler sign-off on a claim over $1,000 and switches to Agent Instructions", async () => {
-  const mockFetch = createMockFetch();
-  vi.stubGlobal("fetch", mockFetch);
+  it("supports Handler Switcher, Handler Inbox approve/question, Payouts Ledger, and Instructions", async () => {
+    const { mockFn, calls } = createFetchMock();
+    vi.stubGlobal("fetch", mockFn);
 
-  render(<App />);
+    render(<App />);
 
-  const claim1003Button = await screen.findByRole("button", {
-    name: "CLM-1003",
+    await waitFor(() => {
+      expect(screen.getByLabelText("Active handler")).toBeTruthy();
+    });
+
+    // Switch active handler to HND-04 (Lukas Weber)
+    fireEvent.change(screen.getByLabelText("Active handler"), {
+      target: { value: "HND-04" },
+    });
+
+    // Open Handler Inbox tab
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /Handler Inbox/ })[0],
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/Approve payout for CLM-1003/)).toBeTruthy();
+      expect(
+        screen.getByText(/Should we accept the hotel invoice photocopy/),
+      ).toBeTruthy();
+    });
+
+    // Approve CLM-1003 with an optional note
+    const approvalNote = screen.getByLabelText("Handler Note (optional)");
+    fireEvent.change(approvalNote, {
+      target: { value: "Hospital invoice confirmed." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Approve & Pay" }));
+
+    await waitFor(() => {
+      const respondCall = calls.find((c) => c.url === "/api/inbox/1/respond");
+      expect(respondCall).toBeTruthy();
+      expect(respondCall?.body).toContain("HND-04");
+      expect(respondCall?.body).toContain("Hospital invoice confirmed.");
+    });
+
+    // Answer agent question on CLM-1201
+    const answerBox = screen.getByLabelText("Handler Answer");
+    fireEvent.change(answerBox, {
+      target: { value: "Yes, accept photocopy." },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Send Answer to Agent" }),
+    );
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === "/api/inbox/2/respond")).toBe(true);
+    });
+
+    // Switch to Payouts Ledger tab
+    fireEvent.click(screen.getByRole("button", { name: /Payouts Ledger/ }));
+    await waitFor(() => {
+      expect(screen.getByText("CLM-1005")).toBeTruthy();
+      expect(screen.getByText("Straight-through")).toBeTruthy();
+    });
+
+    // Switch to Agent Instructions tab (Claim Agent only, no Queue Agent)
+    fireEvent.click(screen.getByRole("button", { name: "Agent Instructions" }));
+    await waitFor(() => {
+      expect(screen.getByText("Claim Agent Instructions")).toBeTruthy();
+      expect(screen.queryByText(/Queue Agent Instructions/)).toBeNull();
+    });
+
+    // Toggle Dark mode
+    fireEvent.click(screen.getByRole("button", { name: "Dark mode" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
   });
-  fireEvent.click(claim1003Button);
 
-  expect(await screen.findByText(/Handler sign-off required/)).toBeDefined();
-  expect(
-    screen.getByText("Payment of $3,750.00 held pending handler sign-off"),
-  ).toBeDefined();
+  it("supports inline inbox actions on ClaimDetail, search, and bulk reset", async () => {
+    const { mockFn, calls } = createFetchMock();
+    vi.stubGlobal("fetch", mockFn);
 
-  const handlerSelect = screen.getByLabelText("Handler:");
-  fireEvent.change(handlerSelect, { target: { value: "HND-02" } });
+    render(<App />);
 
-  const signOffBtn = screen.getByRole("button", {
-    name: "Sign Off & Release Payment",
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "CLM-1003" })).toBeTruthy();
+    });
+
+    // Search claims
+    fireEvent.change(screen.getByLabelText("Search claims"), {
+      target: { value: "CLM-1003" },
+    });
+    expect(screen.getByText("Showing 1 of 3 total claims")).toBeTruthy();
+
+    // Inspect CLM-1003 to see inline Handler Action banner and click Send Back
+    fireEvent.click(screen.getByRole("button", { name: "CLM-1003" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Handler Action Required")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send Back to Agent" }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === "/api/inbox/1/respond")).toBe(true);
+    });
+
+    // Run Batch & Reset All
+    fireEvent.click(screen.getByRole("button", { name: /Run Batch/ }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === "/api/claims/run-all")).toBe(true);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Reset All" }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === "/api/claims/reset")).toBe(true);
+    });
   });
-  fireEvent.click(signOffBtn);
-
-  await waitFor(() => {
-    expect(screen.getByText("HND-01")).toBeDefined();
-  });
-
-  const instructionsTab = screen.getByRole("button", {
-    name: "Agent Instructions",
-  });
-  fireEvent.click(instructionsTab);
-
-  expect(
-    await screen.findByText(/You are the UnderCover Master Queue Agent/),
-  ).toBeDefined();
-  expect(
-    screen.getByText(/You are an UnderCover Claim Subagent/),
-  ).toBeDefined();
-  expect(
-    screen.getByText(/# UnderCover Travel Insurance: Policy Wording/),
-  ).toBeDefined();
-  expect(screen.getByText(/# UnderCover Claims Handling Manual/)).toBeDefined();
-
-  const themeBtn = screen.getByRole("button", { name: "Dark mode" });
-  fireEvent.click(themeBtn);
-  expect(document.documentElement.dataset.theme).toBe("dark");
-});
-
-it("shows an error alert when the backend fails", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
-  render(<App />);
-  expect(await screen.findByRole("alert")).toBeDefined();
 });

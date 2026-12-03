@@ -4,7 +4,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-TodoStatus = Literal["to_do", "in_progress", "done", "left_for_handler"]
 Benefit = Literal[
     "trip_cancellation",
     "trip_interruption",
@@ -22,6 +21,9 @@ PayoutLineKind = Literal[
     "hotel",
     "meals_without_receipts",
 ]
+InboxKind = Literal["approval", "question"]
+InboxStatus = Literal["pending", "resolved"]
+InboxAction = Literal["approve", "send_back", "reject_decline", "answer_question"]
 
 
 class ClaimItem(BaseModel):
@@ -41,17 +43,61 @@ class ClaimDocument(BaseModel):
 
 
 class ClaimStep(BaseModel):
-    """Single step logged while the agent works on a claim."""
+    """Single step logged while the agent or handler works on a claim."""
 
     step_number: int
     message: str
     created_at: str
 
 
+class PaymentDetail(BaseModel):
+    """Persisted single-payout ledger entry for an approved claim."""
+
+    claim_id: str
+    amount: float
+    approved_by: str | None
+    approved_by_name: str | None
+    handler_note: str | None
+    paid_at: str
+
+
+class ClaimNoteDetail(BaseModel):
+    """Handler note or audit entry recorded on a claim."""
+
+    id: int
+    claim_id: str
+    handler_id: str
+    handler_name: str
+    action: str
+    note: str
+    created_at: str
+
+
+class HandlerInboxItemDetail(BaseModel):
+    """Human-in-the-loop inbox item for an approval or agent question."""
+
+    id: int
+    claim_id: str
+    kind: InboxKind
+    status: InboxStatus
+    prompt_title: str
+    prompt_body: str
+    proposed_payout: float | None
+    policy_section: str | None
+    resolution_action: str | None
+    handler_id: str | None
+    handler_name: str | None
+    handler_note: str | None
+    created_at: str
+    resolved_at: str | None
+
+
 class ClaimSummary(BaseModel):
     """Summary representation of a claim in the queue."""
 
     claim_id: str
+    tier: str
+    thread_id: str
     policy_id: str
     customer_id: str
     claim_type: str
@@ -68,17 +114,23 @@ class ClaimSummary(BaseModel):
     payment_status: str
     amount_paid: float
     signed_off_by: str | None
+    signed_off_at: str | None
+    handler_note: str | None
     attempts: int
     sections_read: list[str]
+    updated_at: str | None
 
 
 class ClaimDetail(ClaimSummary):
-    """Full claim record with customer story, items, documents, and agent steps."""
+    """Full claim record with story, items, documents, steps, notes, and inbox."""
 
     story: str
     items: list[ClaimItem]
     documents: list[ClaimDocument]
     steps: list[ClaimStep]
+    notes: list[ClaimNoteDetail]
+    pending_inbox_item: HandlerInboxItemDetail | None
+    payment: PaymentDetail | None
 
 
 class PlanDetails(BaseModel):
@@ -219,15 +271,14 @@ class SectionReadRequest(BaseModel):
 
 
 class InstructionsResponse(BaseModel):
-    """Read-only system prompts for the UnderCover queue and claim agents."""
+    """Read-only system prompt for the UnderCover Claim Agent."""
 
     instructions: str
-    queue_instructions: str
     claim_instructions: str
 
 
 class ConfigResponse(BaseModel):
-    """Active file and model configuration for the platform."""
+    """Active file, model, database, and concurrency configuration."""
 
     policy_wording_file: str
     claims_manual_file: str
@@ -238,10 +289,11 @@ class ConfigResponse(BaseModel):
     handlers_file: str
     company_file: str
     default_model: str
-    queue_model_name: str
     claim_model_name: str
-    queue_reasoning_effort: str | None
     claim_reasoning_effort: str | None
+    max_concurrency: int
+    database_backend: str
+    agent_service_url: str
 
 
 class StepRequest(BaseModel):
@@ -259,6 +311,13 @@ class DecisionRequest(BaseModel):
     reason: str
 
 
+class ClaimDecisionResponse(BaseModel):
+    """Updated claim plus whether the payout requires handler approval."""
+
+    claim: ClaimDetail
+    needs_sign_off: bool
+
+
 class PayRequest(BaseModel):
     """Request body for paying an approved claim."""
 
@@ -266,9 +325,10 @@ class PayRequest(BaseModel):
 
 
 class SignOffRequest(BaseModel):
-    """Request body for handler sign-off on payouts over $1,000."""
+    """Request body for handler sign-off on payouts over the approval limit."""
 
     handler_id: str
+    note: str
 
 
 class FailClaimRequest(BaseModel):
@@ -277,52 +337,79 @@ class FailClaimRequest(BaseModel):
     error: str
 
 
-class TodoItemSchema(BaseModel):
-    """Single item in the queue agent's to-do list."""
+class UpsertInboxItemRequest(BaseModel):
+    """Request body for creating or updating a pending handler inbox item."""
 
-    claim_id: str
-    description: str
-    status: TodoStatus
-    result_summary: str
-
-
-class SingleTodoUpdateRequest(BaseModel):
-    """Request body for updating a single claim's to-do item."""
-
-    description: str
-    status: TodoStatus
-    result_summary: str
+    kind: InboxKind
+    prompt_title: str
+    prompt_body: str
+    proposed_payout: float
+    policy_section: str
 
 
-class TodoListUpdateRequest(BaseModel):
-    """Request body for replacing or updating the queue agent's to-do list."""
+class InboxRespondRequest(BaseModel):
+    """Request body for a handler responding to an inbox approval or question."""
 
-    todos: list[TodoItemSchema]
-
-
-class QueueRunRequest(BaseModel):
-    """Request body for starting a queue run with a claim cap."""
-
-    cap: int
+    action: InboxAction
+    handler_id: str
+    note: str
 
 
-class QueueRunStateUpdateRequest(BaseModel):
-    """Request body for updating the persisted queue run status and summary."""
+class InboxRespondResponse(BaseModel):
+    """Result of resolving an inbox item and notifying the Agent Service."""
+
+    claim: ClaimDetail
+    inbox_item: HandlerInboxItemDetail
+    agent_notified: bool
+
+
+class RunSelectedClaimsRequest(BaseModel):
+    """Request body for running a selected group of claim IDs in parallel."""
+
+    claim_ids: list[str]
+
+
+class RunAllClaimsRequest(BaseModel):
+    """Request body for running up to limit waiting claims in parallel."""
+
+    limit: int
+
+
+class RunAcceptedResponse(BaseModel):
+    """Response returned when one or more claims are dispatched to the Agent Service."""
 
     status: str
-    cap: int
-    summary: str
-    target_claims: list[str]
+    claim_ids: list[str]
+    agent_notified: bool
 
 
-class QueueRunStatusResponse(BaseModel):
-    """Current status, cap, to-do list, and summary of the queue run."""
+class ResetSelectedClaimsRequest(BaseModel):
+    """Request body for resetting a selected group of claims."""
+
+    claim_ids: list[str]
+
+
+class ClaimResetResponse(BaseModel):
+    """Response returned after resetting a single claim."""
+
+    claim: ClaimDetail
+    agent_notified: bool
+
+
+class BulkResetResponse(BaseModel):
+    """Response returned after resetting multiple or all claims."""
+
+    claims: list[ClaimSummary]
+    agent_notified: bool
+
+
+class AgentStatusResponse(BaseModel):
+    """Live status of the parallel UnderCover Agent Service."""
 
     status: str
-    cap: int
-    summary: str
-    target_claims: list[str]
-    todos: list[TodoItemSchema]
+    active_workers: int
+    max_concurrency: int
+    active_claims: list[str]
 
 
 class PayoutLine(BaseModel):

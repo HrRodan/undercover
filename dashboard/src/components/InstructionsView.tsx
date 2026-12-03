@@ -22,37 +22,16 @@ export function InstructionsView({
         <section className="panel" aria-label="Agent Instructions">
           <div className="panel-header">
             <div>
-              <h2>Agent Instructions</h2>
+              <h2>Claim Agent Instructions</h2>
               <p className="brand-subtitle">
-                Instructions for running the queue and for working a claim (Read
-                only)
+                Direct LangGraph Claim Agent prompt (Read only)
               </p>
             </div>
             <SemanticBadge label="Read only" variant="indigo" />
           </div>
-
-          {instructions.queue_instructions ? (
-            <div className="detail-stack">
-              <div>
-                <h3 className="section-title">
-                  Queue Agent Instructions (Medium Reasoning)
-                </h3>
-                <pre className="code-well">
-                  {instructions.queue_instructions}
-                </pre>
-              </div>
-              <div>
-                <h3 className="section-title">
-                  Claim Subagent Instructions (Low Reasoning)
-                </h3>
-                <pre className="code-well">
-                  {instructions.claim_instructions}
-                </pre>
-              </div>
-            </div>
-          ) : (
-            <pre className="code-well">{instructions.instructions}</pre>
-          )}
+          <pre className="code-well">
+            {instructions.claim_instructions || instructions.instructions}
+          </pre>
         </section>
       </div>
 

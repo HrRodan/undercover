@@ -2,8 +2,9 @@ import { formatClaimType } from "../api";
 import type {
   ClaimDecision,
   ClaimStatus,
+  ClaimTier,
+  InboxKind,
   PaymentStatus,
-  TodoStatus,
 } from "../types";
 
 export type BadgeVariant = "emerald" | "amber" | "cyan" | "indigo" | "rose";
@@ -18,6 +19,10 @@ const STATUS_CONFIG: Record<
     label: "Waiting for sign-off",
     variant: "amber",
   },
+  waiting_for_handler: {
+    label: "Waiting for handler",
+    variant: "amber",
+  },
   decided: { label: "Decided", variant: "emerald" },
   left_for_handler: {
     label: "Left for handler",
@@ -25,15 +30,12 @@ const STATUS_CONFIG: Record<
   },
 };
 
-const TODO_CONFIG: Record<
-  TodoStatus,
-  { label: string; variant: BadgeVariant }
-> = {
-  to_do: { label: "To do", variant: "indigo" },
-  in_progress: { label: "In progress", variant: "cyan" },
-  done: { label: "Done", variant: "emerald" },
-  left_for_handler: { label: "Left for handler", variant: "rose" },
-};
+const TIER_CONFIG: Record<ClaimTier, { label: string; variant: BadgeVariant }> =
+  {
+    standard: { label: "Standard", variant: "indigo" },
+    hard: { label: "Hard", variant: "cyan" },
+    even_harder: { label: "Complex", variant: "amber" },
+  };
 
 const DECISION_CONFIG: Record<
   ClaimDecision,
@@ -96,9 +98,17 @@ export function ClaimStatusBadge({
   return <SemanticBadge label={config.label} variant={config.variant} />;
 }
 
-export function TodoStatusBadge({ status }: Readonly<{ status: TodoStatus }>) {
-  const config = TODO_CONFIG[status];
+export function ClaimTierBadge({ tier }: Readonly<{ tier: ClaimTier }>) {
+  const config = TIER_CONFIG[tier];
   return <SemanticBadge label={config.label} variant={config.variant} />;
+}
+
+export function InboxKindBadge({ kind }: Readonly<{ kind: InboxKind }>) {
+  return kind === "approval" ? (
+    <SemanticBadge label="Payout Approval" variant="amber" />
+  ) : (
+    <SemanticBadge label="Agent Question" variant="cyan" />
+  );
 }
 
 export function DecisionBadge({

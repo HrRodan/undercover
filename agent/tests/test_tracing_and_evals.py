@@ -396,23 +396,14 @@ def test_run_evaluation_with_fake_langfuse_and_isolated_backend(
                 }
             ],
         ),
+        AIMessage(content="Calculated payout $553.28 for CLM-1201."),
         AIMessage(
-            content="",
-            tool_calls=[
-                {
-                    "name": "decide_claim",
-                    "args": {
-                        "claim_id": "CLM-1201",
-                        "decision": "approve",
-                        "payout": 553.28,
-                        "policy_section": "Section 5: Baggage",
-                        "reason": "Covered baggage loss.",
-                    },
-                    "id": "c-2",
-                }
-            ],
+            content=(
+                '{"decision": "approve", "payout": 553.28, '
+                '"policy_section": "Section 5: Baggage", '
+                '"rationale": "Covered baggage loss."}'
+            )
         ),
-        AIMessage(content="CLM-1201: approve ($553.28)"),
     ]
 
     report_path = tmp_path / "report.md"

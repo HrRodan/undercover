@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 from langchain_core.language_models import BaseChatModel
 from langfuse import Langfuse, get_client
+from langgraph.checkpoint.memory import InMemorySaver
 
 from agent import main as agent_main
 from agent.config import get_agent_config
@@ -222,6 +223,7 @@ class IsolatedEvalBackend:
             "UNDERCOVER_CLAIMS_FILE": str(claims_file),
             "UNDERCOVER_POLICIES_FILE": str(policies_file),
             "UNDERCOVER_CUSTOMERS_FILE": str(customers_file),
+            "UNDERCOVER_INCLUDE_EXTRA_TIERS": "0",
         }
         for key, value in overrides.items():
             self._saved_env[key] = os.environ.get(key)
@@ -291,6 +293,7 @@ def _evaluate_one_claim(
             thread_id,
             llm=llm,
             trace_options=trace_opts,
+            checkpointer=InMemorySaver(),
         )
         claim = metrics.claim or {}
         decision = str(claim.get("decision") or "refer")

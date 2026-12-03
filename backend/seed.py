@@ -2,6 +2,7 @@
 
 import json
 import threading
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -19,43 +20,33 @@ from backend.models import (
     PlanRecord,
     PolicyRecord,
     PolicyWordingRecord,
-    QueueRunRecord,
 )
 
 DATA_DIR = DEFAULT_DATA_DIR
 
-QUEUE_INSTRUCTIONS = "\n".join(
-    [
-        "You are the UnderCover Queue Agent, overseeing the claims queue at "
-        "UnderCover Travel Insurance.",
-        "",
-        "Your workflow for running the queue:",
-        "1. Call `get_waiting_claims()` to inspect the waiting claims in scope for "
-        "this run.",
-        "2. Plan your work by calling `write_todos(todos)` with one item per claim "
-        "in the order you choose (`status='to_do'`).",
-        "3. For each claim, update its to-do status to `in_progress`, delegate it "
-        "to a fresh claim helper via `work_claim(claim_id)`, and update the to-do "
-        "list as claims complete (`done`) or are escalated (`left_for_handler`).",
-        "4. If a claim fails on its first attempt (`returned to waiting queue`), "
-        "call `work_claim(claim_id)` one more time to retry it. If a claim fails "
-        "twice, leave it as `left_for_handler` and continue.",
-        "5. Before finishing, call `check_missed_claims()` to verify that no "
-        "waiting claim within the run cap was missed.",
-        "6. Finish with a concise handover summary for the claims handlers listing "
-        "what was decided, any payouts awaiting handler sign-off (>$1,000), and "
-        "any claims left for a handler.",
-    ]
+EXTRA_TIER_SOURCES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "hard",
+        "evals/harder/claims.json",
+        "evals/harder/policies.json",
+        "evals/harder/customers.json",
+    ),
+    (
+        "even_harder",
+        "evals/even_harder/claims.json",
+        "evals/even_harder/policies.json",
+        "evals/even_harder/customers.json",
+    ),
 )
 
 CLAIM_INSTRUCTIONS = "\n".join(
     [
-        "You are the UnderCover Claim Subagent deciding one travel insurance "
+        "You are the UnderCover Claim Agent deciding one travel insurance "
         "claim under Policy Wording 2026.1 and Claims Handling Manual 2026.2 "
         "(both provided below). The claim, policy, customer history, and "
         "deterministic `prechecks` are pre-loaded in the user message.",
         "",
-        "Mandatory decision checks (verify all before calling any tool):",
+        "Mandatory decision checks (verify all before finalizing your decision):",
         "0. **External Fact Lookup (`qdrant-find`):** Before deciding or "
         "calling `calculate_payout`, call `qdrant-find(query)` for any named "
         "storm, strike, unfamiliar product/device brand (for Electronics Plus), "
@@ -136,35 +127,42 @@ CLAIM_INSTRUCTIONS = "\n".join(
         "(no zeros, never both). If the tool returns an error or flags "
         "`unmapped_claim_items`, fix and re-call `calculate_payout`. If "
         "payout is `0.0`, `decline`.",
-        "5. **Record Decision & Pay:**",
-        "   - Call `decide_claim(claim_id, reason, policy_section, decision, "
-        "payout)` with 2–3 plain sentences citing the section; ensure "
-        "`decision` and `payout` strictly match `reason`.",
-        "   - If `decision == 'approve'` and `0 < payout <= 1000`, call "
-        "`pay_claim(claim_id, payout)` after `decide_claim`. For payouts "
-        "> $1,000, payment waits for handler sign-off so do NOT call "
-        "`pay_claim`.",
+        "5. **Handler Clarification (`ask_handler`):**",
+        "   - Only when a genuine ambiguity cannot be resolved by the policy "
+        "wording, claims manual, or `qdrant-find` (never for standard missing "
+        "documents or SIU flags, which should be `refer`), call "
+        "`ask_handler(question)` to send a concise question to the Handler "
+        "Inbox and wait for their answer before finalizing.",
+        "6. **Final Decision & Approval Handoff:**",
+        "   - When ready, provide your final decision (`approve`, `decline`, "
+        "or `refer`), exact payout (`0.0` for decline/refer), primary policy "
+        "section, and a 2–3 sentence plain-language explanation. The workflow "
+        "graph records your decision, pauses in the Handler Inbox whenever a "
+        "payout exceeds UnderCover's approval limit, and issues payment once "
+        "authorized. If a handler sends a claim back with a note, re-evaluate "
+        "using their feedback.",
     ]
 )
 
-DEFAULT_INSTRUCTIONS = (
-    "# Queue Agent Instructions\n\n"
-    f"{QUEUE_INSTRUCTIONS}\n\n"
-    "# Claim Subagent Instructions\n\n"
-    f"{CLAIM_INSTRUCTIONS}"
-)
+DEFAULT_INSTRUCTIONS = CLAIM_INSTRUCTIONS
+
+
+def _resolve_data_path(filename: str) -> Path:
+    """Resolve an absolute or data-directory-relative file path."""
+    candidate = Path(filename)
+    if candidate.is_absolute():
+        return candidate
+    return get_backend_config().data_dir / filename
 
 
 def read_json(filename: str) -> Any:
     """Read and parse a JSON file from the configured data directory."""
-    cfg = get_backend_config()
-    return json.loads((cfg.data_dir / filename).read_text(encoding="utf-8"))
+    return json.loads(_resolve_data_path(filename).read_text(encoding="utf-8"))
 
 
 def read_text(filename: str) -> str:
     """Read a UTF-8 text file from the configured data directory."""
-    cfg = get_backend_config()
-    return (cfg.data_dir / filename).read_text(encoding="utf-8")
+    return _resolve_data_path(filename).read_text(encoding="utf-8")
 
 
 def _seed_company_and_docs(session: Session) -> None:
@@ -202,17 +200,7 @@ def _seed_company_and_docs(session: Session) -> None:
         InstructionsRecord(
             id=1,
             instructions=DEFAULT_INSTRUCTIONS,
-            queue_instructions=QUEUE_INSTRUCTIONS,
             claim_instructions=CLAIM_INSTRUCTIONS,
-        )
-    )
-    session.add(
-        QueueRunRecord(
-            id=1,
-            status="idle",
-            cap=25,
-            summary="",
-            target_claims_json="[]",
         )
     )
 
@@ -252,36 +240,66 @@ def _seed_plans_and_add_ons(session: Session) -> None:
         )
 
 
-def _seed_policies_customers_handlers(session: Session) -> None:
-    """Seed policies, customers, and claims handlers."""
+def _collect_policy_customer_sources() -> tuple[list[str], list[str]]:
+    """Return ordered lists of policy and customer JSON paths to seed."""
     cfg = get_backend_config()
-    for pol in read_json(cfg.policies_file):
-        session.add(
-            PolicyRecord(
-                policy_id=pol["policy_id"],
-                customer_id=pol["customer_id"],
-                plan=pol["plan"],
-                add_ons_json=json.dumps(pol["add_ons"]),
-                purchased_on=pol["purchased_on"],
-                sold_through=pol["sold_through"],
-                trip_json=json.dumps(pol["trip"]),
-                travelers_json=json.dumps(pol["travelers"]),
-                status=pol["status"],
+    policy_files = [cfg.policies_file]
+    customer_files = [cfg.customers_file]
+    if cfg.include_extra_tiers:
+        for _tier, _clm_file, pol_file, cus_file in EXTRA_TIER_SOURCES:
+            if _resolve_data_path(pol_file).is_file():
+                policy_files.append(pol_file)
+            if _resolve_data_path(cus_file).is_file():
+                customer_files.append(cus_file)
+    return policy_files, customer_files
+
+
+def _seed_policies_customers_handlers(session: Session) -> None:
+    """Seed policies, customers, and claims handlers across all active tiers."""
+    cfg = get_backend_config()
+    policy_files, customer_files = _collect_policy_customer_sources()
+
+    seen_policies: set[str] = set()
+    for pol_file in policy_files:
+        for pol in read_json(pol_file):
+            pid = str(pol["policy_id"])
+            if pid in seen_policies:
+                continue
+            seen_policies.add(pid)
+            session.add(
+                PolicyRecord(
+                    policy_id=pid,
+                    customer_id=pol["customer_id"],
+                    plan=pol["plan"],
+                    add_ons_json=json.dumps(pol["add_ons"]),
+                    purchased_on=pol["purchased_on"],
+                    sold_through=pol["sold_through"],
+                    trip_json=json.dumps(pol["trip"]),
+                    travelers_json=json.dumps(pol["travelers"]),
+                    status=pol["status"],
+                )
             )
-        )
-    for cus in read_json(cfg.customers_file):
-        session.add(
-            CustomerRecord(
-                customer_id=cus["customer_id"],
-                name=cus["name"],
-                email=cus["email"],
-                phone=cus["phone"],
-                date_of_birth=cus["date_of_birth"],
-                address_json=json.dumps(cus["address"]),
-                customer_since=cus["customer_since"],
-                previous_claims_json=json.dumps(cus["previous_claims"]),
+
+    seen_customers: set[str] = set()
+    for cus_file in customer_files:
+        for cus in read_json(cus_file):
+            cid = str(cus["customer_id"])
+            if cid in seen_customers:
+                continue
+            seen_customers.add(cid)
+            session.add(
+                CustomerRecord(
+                    customer_id=cid,
+                    name=cus["name"],
+                    email=cus["email"],
+                    phone=cus["phone"],
+                    date_of_birth=cus["date_of_birth"],
+                    address_json=json.dumps(cus["address"]),
+                    customer_since=cus["customer_since"],
+                    previous_claims_json=json.dumps(cus["previous_claims"]),
+                )
             )
-        )
+
     for hnd in read_json(cfg.handlers_file):
         session.add(
             HandlerRecord(
@@ -295,36 +313,55 @@ def _seed_policies_customers_handlers(session: Session) -> None:
 
 
 def _seed_claims(session: Session) -> None:
-    """Seed the 25 queue claims in waiting state."""
+    """Seed all 75 operational claims across standard, hard, and even_harder tiers."""
     cfg = get_backend_config()
-    for index, clm in enumerate(read_json(cfg.claims_file)):
-        session.add(
-            ClaimRecord(
-                claim_id=clm["claim_id"],
-                queue_order=index,
-                policy_id=clm["policy_id"],
-                customer_id=clm["customer_id"],
-                claim_type=clm["claim_type"],
-                submitted_on=clm["submitted_on"],
-                incident_date=clm["incident_date"],
-                incident_location=clm["incident_location"],
-                summary=clm["summary"],
-                story=clm["story"],
-                items_json=json.dumps(clm["items"]),
-                amount_claimed=float(clm["amount_claimed"]),
-                documents_json=json.dumps(clm["documents"]),
-                status="waiting",
-                decision=None,
-                payout=None,
-                policy_section=None,
-                reason=None,
-                payment_status="unpaid",
-                amount_paid=0.0,
-                signed_off_by=None,
-                attempts=0,
-                sections_read_json="[]",
+    claim_sources: list[tuple[str, str]] = [("standard", cfg.claims_file)]
+    if cfg.include_extra_tiers:
+        for tier, clm_file, _pol_file, _cus_file in EXTRA_TIER_SOURCES:
+            if _resolve_data_path(clm_file).is_file():
+                claim_sources.append((tier, clm_file))
+
+    seen_claims: set[str] = set()
+    queue_order = 0
+    for tier, clm_file in claim_sources:
+        for clm in read_json(clm_file):
+            cid = str(clm["claim_id"])
+            if cid in seen_claims:
+                continue
+            seen_claims.add(cid)
+            session.add(
+                ClaimRecord(
+                    claim_id=cid,
+                    queue_order=queue_order,
+                    tier=tier,
+                    thread_id=cid,
+                    policy_id=clm["policy_id"],
+                    customer_id=clm["customer_id"],
+                    claim_type=clm["claim_type"],
+                    submitted_on=clm["submitted_on"],
+                    incident_date=clm["incident_date"],
+                    incident_location=clm["incident_location"],
+                    summary=clm["summary"],
+                    story=clm["story"],
+                    items_json=json.dumps(clm["items"]),
+                    amount_claimed=float(clm["amount_claimed"]),
+                    documents_json=json.dumps(clm["documents"]),
+                    status="waiting",
+                    decision=None,
+                    payout=None,
+                    policy_section=None,
+                    reason=None,
+                    payment_status="unpaid",
+                    amount_paid=0.0,
+                    signed_off_by=None,
+                    signed_off_at=None,
+                    handler_note=None,
+                    attempts=0,
+                    sections_read_json="[]",
+                    updated_at=None,
+                )
             )
-        )
+            queue_order += 1
 
 
 def seed_all(session: Session) -> None:
@@ -345,11 +382,9 @@ def sync_docs_and_instructions(session: Session, write_lock: threading.RLock) ->
         )
         if record is not None and (
             record.instructions != DEFAULT_INSTRUCTIONS
-            or record.queue_instructions != QUEUE_INSTRUCTIONS
             or record.claim_instructions != CLAIM_INSTRUCTIONS
         ):
             record.instructions = DEFAULT_INSTRUCTIONS
-            record.queue_instructions = QUEUE_INSTRUCTIONS
             record.claim_instructions = CLAIM_INSTRUCTIONS
             changed = True
         wording = session.scalar(select(PolicyWordingRecord))

@@ -1,22 +1,22 @@
-"""Centralized configuration for the UnderCover Agent and subagent harness."""
+"""Centralized configuration for the UnderCover LangGraph Claim Agent."""
 
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
-
-load_dotenv(override=True)
-
 ROOT_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_BACKEND_URL = "http://localhost:8000"
+DEFAULT_BACKEND_URL = "http://127.0.0.1:8000"
+DEFAULT_AGENT_SERVICE_URL = "http://127.0.0.1:8002"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "openai/gpt-6-luna"
-DEFAULT_QUEUE_REASONING_EFFORT = "medium"
 DEFAULT_CLAIM_REASONING_EFFORT = "low"
 DEFAULT_MODEL_TIMEOUT_SECONDS = 120
 DEFAULT_MODEL_MAX_RETRIES = 3
-DEFAULT_RECURSION_LIMIT = 200
+DEFAULT_MAX_MODEL_CALLS = 30
+DEFAULT_RECURSION_LIMIT = 80
+DEFAULT_MAX_CONCURRENCY = 25
+DEFAULT_CHECKPOINTER_POOL_SIZE = 4
+DEFAULT_DATABASE_SCHEMA = "undercover"
 DEFAULT_LANGFUSE_ENVIRONMENT = "development"
 DEFAULT_QDRANT_LOCAL_PATH = ROOT_DIR / "qdrant_data"
 DEFAULT_QDRANT_COLLECTION = "memory"
@@ -25,18 +25,22 @@ DEFAULT_KNOWLEDGE_FILE = ROOT_DIR / "data" / "knowledge.json"
 
 @dataclass(frozen=True)
 class AgentConfig:
-    """Resolved model, reasoning effort, tracing, memory, and harness settings."""
+    """Resolved model, concurrency, checkpointer, tracing, and memory settings."""
 
     backend_url: str
+    agent_service_url: str
     openrouter_base_url: str
     default_model: str
-    queue_model_name: str
     claim_model_name: str
-    queue_reasoning_effort: str | None
     claim_reasoning_effort: str | None
     model_timeout_seconds: int
     model_max_retries: int
+    max_model_calls: int
     recursion_limit: int
+    max_concurrency: int
+    database_url: str | None
+    database_schema: str
+    checkpointer_pool_size: int
     langfuse_enabled: bool
     langfuse_environment: str
     qdrant_local_path: Path
@@ -63,6 +67,16 @@ def _resolve_langfuse_enabled() -> bool:
     return bool(os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"))
 
 
+def _resolve_database_url() -> str | None:
+    """Return raw DATABASE_URL for psycopg unless running offline under pytest."""
+    if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv(
+        "UNDERCOVER_USE_DATABASE_URL"
+    ):
+        return None
+    raw = os.getenv("DATABASE_URL", "").strip()
+    return raw or None
+
+
 def _resolve_reasoning(
     env_var: str, default_effort: str, explicit_model_override: str | None
 ) -> str | None:
@@ -80,24 +94,19 @@ def get_agent_config() -> AgentConfig:
     """Load agent configuration from environment variables with defaults."""
     model_override = os.getenv("MODEL_NAME")
     base_model = model_override or DEFAULT_MODEL
-    queue_override = os.getenv("QUEUE_MODEL_NAME")
     claim_override = os.getenv("CLAIM_MODEL_NAME")
-    queue_model = queue_override or base_model
     claim_model = claim_override or base_model
 
     return AgentConfig(
-        backend_url=os.getenv("BACKEND_URL", DEFAULT_BACKEND_URL),
+        backend_url=os.getenv("BACKEND_URL", DEFAULT_BACKEND_URL).rstrip("/"),
+        agent_service_url=os.getenv(
+            "UNDERCOVER_AGENT", DEFAULT_AGENT_SERVICE_URL
+        ).rstrip("/"),
         openrouter_base_url=os.getenv(
             "OPENROUTER_BASE_URL", DEFAULT_OPENROUTER_BASE_URL
         ),
         default_model=base_model,
-        queue_model_name=queue_model,
         claim_model_name=claim_model,
-        queue_reasoning_effort=_resolve_reasoning(
-            "QUEUE_REASONING_EFFORT",
-            DEFAULT_QUEUE_REASONING_EFFORT,
-            queue_override or model_override,
-        ),
         claim_reasoning_effort=_resolve_reasoning(
             "CLAIM_REASONING_EFFORT",
             DEFAULT_CLAIM_REASONING_EFFORT,
@@ -109,8 +118,32 @@ def get_agent_config() -> AgentConfig:
         model_max_retries=int(
             os.getenv("MODEL_MAX_RETRIES", str(DEFAULT_MODEL_MAX_RETRIES))
         ),
+        max_model_calls=max(
+            1,
+            int(os.getenv("AGENT_MAX_MODEL_CALLS", str(DEFAULT_MAX_MODEL_CALLS))),
+        ),
         recursion_limit=int(
             os.getenv("AGENT_RECURSION_LIMIT", str(DEFAULT_RECURSION_LIMIT))
+        ),
+        max_concurrency=max(
+            1,
+            int(os.getenv("UNDERCOVER_MAX_CONCURRENCY", str(DEFAULT_MAX_CONCURRENCY))),
+        ),
+        database_url=_resolve_database_url(),
+        database_schema=os.getenv(
+            "UNDERCOVER_DB_SCHEMA", DEFAULT_DATABASE_SCHEMA
+        ).strip(),
+        checkpointer_pool_size=max(
+            1,
+            min(
+                DEFAULT_CHECKPOINTER_POOL_SIZE,
+                int(
+                    os.getenv(
+                        "UNDERCOVER_CHECKPOINTER_POOL_SIZE",
+                        str(DEFAULT_CHECKPOINTER_POOL_SIZE),
+                    )
+                ),
+            ),
         ),
         langfuse_enabled=_resolve_langfuse_enabled(),
         langfuse_environment=(
