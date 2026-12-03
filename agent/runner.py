@@ -80,6 +80,7 @@ class ClaimAgentRunner:
         )
         self._lock = threading.Lock()
         self._active_claims: set[str] = set()
+        self._running_claims: set[str] = set()
         self._futures: dict[str, Future[str]] = {}
         self._cancel_tokens: dict[str, RunCancellationToken] = {}
 
@@ -89,12 +90,14 @@ class ClaimAgentRunner:
         return self._max_concurrency
 
     def get_status(self) -> dict[str, Any]:
-        """Return live worker count, max concurrency, and active claim IDs."""
+        """Return live running worker count, queued count, and active claim IDs."""
         with self._lock:
+            running = sorted(self._running_claims)
             active = sorted(self._active_claims)
         return {
             "status": "ok",
-            "active_workers": len(active),
+            "active_workers": len(running),
+            "queued_claims": max(0, len(active) - len(running)),
             "max_concurrency": self._max_concurrency,
             "active_claims": active,
         }
@@ -108,6 +111,7 @@ class ClaimAgentRunner:
         with self._lock:
             if self._cancel_tokens.get(claim_id) is token:
                 self._active_claims.discard(claim_id)
+                self._running_claims.discard(claim_id)
                 self._futures.pop(claim_id, None)
                 self._cancel_tokens.pop(claim_id, None)
 
@@ -116,6 +120,9 @@ class ClaimAgentRunner:
         if token.is_cancelled():
             self._release_claim_slot(claim_id, token)
             return f"{claim_id}: stopped"
+        with self._lock:
+            if self._cancel_tokens.get(claim_id) is token:
+                self._running_claims.add(claim_id)
         saver = self._claim_saver()
         thread_id = _resolve_thread_id(claim_id)
         outcome = f"{claim_id}: left for handler"
@@ -159,6 +166,9 @@ class ClaimAgentRunner:
         if token.is_cancelled():
             self._release_claim_slot(claim_id, token)
             return f"{claim_id}: stopped"
+        with self._lock:
+            if self._cancel_tokens.get(claim_id) is token:
+                self._running_claims.add(claim_id)
         saver = self._claim_saver()
         thread_id = _resolve_thread_id(claim_id)
         try:
@@ -225,6 +235,7 @@ class ClaimAgentRunner:
             futures = dict(self._futures)
             tokens = list(self._cancel_tokens.values())
             self._active_claims.clear()
+            self._running_claims.clear()
             self._futures.clear()
             self._cancel_tokens.clear()
 

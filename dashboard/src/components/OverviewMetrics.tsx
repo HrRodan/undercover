@@ -38,7 +38,14 @@ export function OverviewMetrics({
   const referredPct = total > 0 ? (referred / total) * 100 : 0;
   const declinedPct = total > 0 ? (declined / total) * 100 : 0;
 
-  const activeSlots = Math.max(agentStatus.active_workers, inProgress);
+  const activeSlots = Math.min(
+    agentStatus.max_concurrency,
+    Math.max(agentStatus.active_workers, inProgress),
+  );
+  const queuedCount = Math.max(
+    agentStatus.queued_claims,
+    Math.max(0, inProgress - activeSlots),
+  );
 
   return (
     <section className="overview-strip" aria-label="Operations Overview">
@@ -85,7 +92,11 @@ export function OverviewMetrics({
           <div className="kpi-value mono-num">
             {String(activeSlots)} / {String(agentStatus.max_concurrency)}
           </div>
-          <p className="kpi-caption">Direct LangGraph claim agents</p>
+          <p className="kpi-caption">
+            {queuedCount > 0
+              ? `${String(queuedCount)} queued · Direct LangGraph agents`
+              : "Direct LangGraph claim agents"}
+          </p>
         </div>
 
         <button

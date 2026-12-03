@@ -155,6 +155,7 @@ export const MOCK_PAYMENTS: PaymentDetail[] = [
 export const MOCK_AGENT_STATUS: AgentStatusResponse = {
   status: "ok",
   active_workers: 0,
+  queued_claims: 0,
   max_concurrency: 25,
   active_claims: [],
 };

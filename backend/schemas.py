@@ -416,6 +416,7 @@ class AgentStatusResponse(BaseModel):
 
     status: str
     active_workers: int
+    queued_claims: int = 0
     max_concurrency: int
     active_claims: list[str]
 

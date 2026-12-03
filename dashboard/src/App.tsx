@@ -47,6 +47,7 @@ const HANDLER_STORAGE_KEY = "undercover.activeHandlerId";
 const DEFAULT_AGENT_STATUS: AgentStatusResponse = {
   status: "offline",
   active_workers: 0,
+  queued_claims: 0,
   max_concurrency: 25,
   active_claims: [],
 };
@@ -94,6 +95,13 @@ async function fetchInitialDashboardBundle() {
     paymentsData,
     statusData,
   };
+}
+
+function countActiveWork(status: AgentStatusResponse): number {
+  return Math.max(
+    status.active_workers + status.queued_claims,
+    status.active_claims.length,
+  );
 }
 
 function useDashboardData() {
@@ -259,6 +267,7 @@ function useDashboardData() {
     isDispatching ||
     isPollBoosted ||
     agentStatus.active_workers > 0 ||
+    agentStatus.queued_claims > 0 ||
     claims.some((c) => c.status === "in_progress");
 
   useEffect(() => {
@@ -415,7 +424,7 @@ export function App() {
               claims={data.claims}
               selectedClaimId={data.selectedClaimId}
               checkedIds={checkedIds}
-              activeWorkers={data.agentStatus.active_workers}
+              activeWorkers={countActiveWork(data.agentStatus)}
               isDispatching={data.isDispatching}
               onSelectClaim={data.selectClaim}
               onToggleChecked={(claimId) => {

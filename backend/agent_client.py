@@ -101,6 +101,7 @@ def fetch_agent_status() -> dict[str, Any]:
     return {
         "status": "offline",
         "active_workers": 0,
+        "queued_claims": 0,
         "max_concurrency": cfg.max_concurrency,
         "active_claims": [],
     }

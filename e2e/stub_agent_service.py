@@ -14,6 +14,7 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "active_workers": 0,
+        "queued_claims": 0,
         "max_concurrency": 25,
         "active_claims": [],
     }

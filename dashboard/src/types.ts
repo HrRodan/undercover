@@ -208,6 +208,7 @@ export interface InstructionsResponse {
 export interface AgentStatusResponse {
   status: string;
   active_workers: number;
+  queued_claims: number;
   max_concurrency: number;
   active_claims: string[];
 }
