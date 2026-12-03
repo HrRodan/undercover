@@ -450,3 +450,44 @@ def test_prechecks_trip_timing_handles_cancellation_and_return_delay() -> None:
         "baggage", date(2026, 8, 19), departs, returns
     )
     assert ok_baggage is False
+
+
+def test_stop_all_claims_endpoint_returns_in_progress_to_waiting(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify /api/claims/stop-all notifies Agent Service and stops active runs."""
+    # Mark CLM-1001 decided (must remain untouched) and CLM-1002 in_progress
+    api_client.post(
+        "/api/claims/CLM-1001/decision",
+        json={
+            "decision": "decline",
+            "payout": 0.0,
+            "policy_section": "Section 9",
+            "reason": "Excluded.",
+        },
+    )
+    api_client.post("/api/claims/CLM-1002/run")
+    assert api_client.get("/api/claims/CLM-1002").json()["status"] == "in_progress"
+
+    stop_called: list[bool] = []
+    monkeypatch.setattr(
+        agent_client,
+        "notify_stop_all",
+        lambda: (
+            stop_called.append(True)
+            or {"status": "stopped", "stopped_claim_ids": ["CLM-1002"]}
+        ),
+    )
+
+    res = api_client.post("/api/claims/stop-all")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "stopped"
+    assert body["agent_notified"] is True
+    assert "CLM-1002" in body["stopped_claim_ids"]
+    assert stop_called == [True]
+
+    clm2 = api_client.get("/api/claims/CLM-1002").json()
+    assert clm2["status"] == "waiting"
+    assert any("Stopped by handler" in step["message"] for step in clm2["steps"])
+    assert api_client.get("/api/claims/CLM-1001").json()["status"] == "decided"

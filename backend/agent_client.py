@@ -76,6 +76,18 @@ def notify_reset_all(claim_ids: list[str]) -> bool:
         return False
 
 
+def notify_stop_all() -> dict[str, Any] | None:
+    """Ask the Agent Service to terminate all running and queued claim agents."""
+    try:
+        res = _get_client().post("/stop")
+        if res.is_success:
+            data: dict[str, Any] = res.json()
+            return data
+    except httpx.HTTPError:
+        return None
+    return None
+
+
 def fetch_agent_status() -> dict[str, Any]:
     """Fetch live worker status from the Agent Service, or report offline."""
     cfg = get_backend_config()

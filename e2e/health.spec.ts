@@ -47,6 +47,26 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
     })
     .toBe(true);
 
+  // Stop All terminates active runs and returns in-progress claims to waiting
+  await expect(
+    page.getByRole("button", { name: "Stop All (2)" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Stop All (2)" }).click();
+  await expect
+    .poll(async () => {
+      const res = await request.get(`${STUB_AGENT_URL}/_calls`);
+      const data = (await res.json()) as { calls: StubCall[] };
+      return data.calls.some((c) => c.url === "/stop");
+    })
+    .toBe(true);
+  await expect
+    .poll(async () => {
+      const res = await request.get("/api/claims/CLM-1001");
+      const data = (await res.json()) as { status: string };
+      return data.status;
+    })
+    .toBe("waiting");
+
   // Record an over-limit approval on CLM-1003 + Inbox item; verify direct payment is blocked (409)
   const overLimitDec = await request.post("/api/claims/CLM-1003/decision", {
     data: {

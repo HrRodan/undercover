@@ -895,5 +895,28 @@ def sign_off_claim_payout(
     return detail, resume_payload
 
 
+def stop_in_progress_claims(session: Session) -> list[str]:
+    """Return in-progress claims to waiting and clear their checkpoints."""
+    with _WRITE_LOCK:
+        in_progress = session.scalars(
+            select(ClaimRecord)
+            .where(ClaimRecord.status == "in_progress")
+            .order_by(ClaimRecord.queue_order)
+        ).all()
+        stopped_ids: list[str] = []
+        thread_ids: list[str] = []
+        now = _utc_now()
+        for claim in in_progress:
+            claim.status = "waiting"
+            claim.updated_at = now
+            stopped_ids.append(claim.claim_id)
+            thread_ids.append(claim.thread_id or claim.claim_id)
+            _append_step(session, claim.claim_id, "Stopped by handler")
+        session.commit()
+    if thread_ids:
+        clear_langgraph_checkpoints(get_engine(), thread_ids)
+    return stopped_ids
+
+
 if __name__ == "__main__":  # pragma: no cover
     reset_db()

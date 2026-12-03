@@ -19,6 +19,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field
 
+from agent.cancellation import ClaimCancelledError, check_cancelled, get_cancel_token
 from agent.config import get_agent_config
 from agent.tools import (
     _ACTIVE_CLAIM_ID,
@@ -118,13 +119,29 @@ def _build_initial_context(claim_id: str) -> tuple[str, list[dict[str, Any]]]:
 
 def _invoke_with_retries(runnable: Any, messages: list[AnyMessage]) -> Any:
     """Invoke a LangChain runnable with configured transient retries."""
+    check_cancelled()
     max_retries = max(1, get_agent_config().model_max_retries)
     for _ in range(max_retries - 1):
+        check_cancelled()
         try:
             return runnable.invoke(messages)
+        except ClaimCancelledError:
+            raise
         except Exception as exc:
+            token = get_cancel_token()
+            if token is not None and token.is_cancelled():
+                raise ClaimCancelledError("Claim run stopped by handler") from exc
             _last_err = exc
-    return runnable.invoke(messages)
+    check_cancelled()
+    try:
+        return runnable.invoke(messages)
+    except ClaimCancelledError:
+        raise
+    except Exception as exc:
+        token = get_cancel_token()
+        if token is not None and token.is_cancelled():
+            raise ClaimCancelledError("Claim run stopped by handler") from exc
+        raise
 
 
 def _extract_structured_decision(
@@ -195,11 +212,13 @@ def _execute_single_tool_call(
 
 def load_context_node(state: ClaimState) -> dict[str, Any]:
     """Load claim context and system prompt on initial start (idempotent)."""
+    check_cancelled()
     if state.get("messages") and state.get("system_prompt"):
         return {}
     claim_id = state["claim_id"]
     system_prompt = fetch_claim_system_prompt()
     user_prompt, claim_items = _build_initial_context(claim_id)
+    check_cancelled()
     return {
         "system_prompt": system_prompt,
         "claim_items": claim_items,
@@ -211,22 +230,26 @@ def load_context_node(state: ClaimState) -> dict[str, Any]:
 
 def tools_node(state: ClaimState) -> dict[str, Any]:
     """Execute standard tool calls with error boundaries."""
+    check_cancelled()
     last_msg = state["messages"][-1]
     tool_calls = list(getattr(last_msg, "tool_calls", None) or [])
-    results = [
-        _execute_single_tool_call(
-            dict(call),
-            state["claim_id"],
-            list(state.get("claim_items") or []),
-        )
-        for call in tool_calls
-        if call.get("name") != "ask_handler"
-    ]
+    results: list[ToolMessage] = []
+    for call in tool_calls:
+        check_cancelled()
+        if call.get("name") != "ask_handler":
+            results.append(
+                _execute_single_tool_call(
+                    dict(call),
+                    state["claim_id"],
+                    list(state.get("claim_items") or []),
+                )
+            )
     return {"messages": results}
 
 
 def queue_question_node(state: ClaimState) -> dict[str, Any]:
     """Queue an agent question in the Handler Inbox once before interrupting."""
+    check_cancelled()
     last_msg = state["messages"][-1]
     tool_calls = list(getattr(last_msg, "tool_calls", None) or [])
     ask_calls = [c for c in tool_calls if c.get("name") == "ask_handler"]
@@ -359,6 +382,7 @@ def approval_node(state: ClaimState) -> Command[Literal["pay", "agent", "__end__
 
 def pay_node(state: ClaimState) -> dict[str, Any]:
     """Issue payment once via the backend's idempotent payments endpoint."""
+    check_cancelled()
     claim_id = state["claim_id"]
     payout_amount = float(state.get("payout", 0.0))
     with get_backend_client() as client:
@@ -389,11 +413,13 @@ class _ModelNodes:
 
     def agent(self, state: ClaimState) -> dict[str, Any]:
         """Invoke the LLM with tools and the current conversation state."""
+        check_cancelled()
         messages: list[AnyMessage] = [
             SystemMessage(content=state.get("system_prompt", "")),
             *state["messages"],
         ]
         response = _invoke_with_retries(self._model_with_tools, messages)
+        check_cancelled()
         if not isinstance(response, AIMessage):
             response = AIMessage(content=str(response))
         called = [
@@ -409,10 +435,12 @@ class _ModelNodes:
 
     def decide(self, state: ClaimState) -> dict[str, Any]:
         """Produce a structured ClaimDecision and record it idempotently."""
+        check_cancelled()
         claim_id = state["claim_id"]
         structured = _extract_structured_decision(
             self._llm, state.get("system_prompt", ""), list(state["messages"])
         )
+        check_cancelled()
         final_decision = structured.decision
         final_payout = (
             round(float(structured.payout), 2) if final_decision == "approve" else 0.0

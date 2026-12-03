@@ -10,6 +10,11 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from agent import main as agent_main
+from agent.cancellation import (
+    ClaimCancelledError,
+    RunCancellationToken,
+    use_cancel_token,
+)
 from agent.checkpointer import delete_thread, get_checkpointer
 from agent.config import get_agent_config
 from agent.graph import build_claim_graph
@@ -76,6 +81,7 @@ class ClaimAgentRunner:
         self._lock = threading.Lock()
         self._active_claims: set[str] = set()
         self._futures: dict[str, Future[str]] = {}
+        self._cancel_tokens: dict[str, RunCancellationToken] = {}
 
     @property
     def max_concurrency(self) -> int:
@@ -97,63 +103,91 @@ class ClaimAgentRunner:
         """Return the injected or process-wide checkpointer."""
         return self._checkpointer or get_checkpointer()
 
-    def _run_claim_worker(self, claim_id: str) -> str:
+    def _release_claim_slot(self, claim_id: str, token: RunCancellationToken) -> None:
+        """Release active claim tracking only if this token still owns the slot."""
+        with self._lock:
+            if self._cancel_tokens.get(claim_id) is token:
+                self._active_claims.discard(claim_id)
+                self._futures.pop(claim_id, None)
+                self._cancel_tokens.pop(claim_id, None)
+
+    def _run_claim_worker(self, claim_id: str, token: RunCancellationToken) -> str:
         """Run one claim with up to MAX_ATTEMPTS_BEFORE_HANDLER attempts on error."""
+        if token.is_cancelled():
+            self._release_claim_slot(claim_id, token)
+            return f"{claim_id}: stopped"
+        saver = self._claim_saver()
+        thread_id = _resolve_thread_id(claim_id)
+        outcome = f"{claim_id}: left for handler"
+        try:
+            with use_cancel_token(token):
+                for _ in range(MAX_ATTEMPTS_BEFORE_HANDLER):
+                    if token.is_cancelled():
+                        delete_thread(thread_id, checkpointer=saver)
+                        return f"{claim_id}: stopped"
+                    try:
+                        metrics = agent_main.run_claim_with_metrics(
+                            claim_id,
+                            thread_id=thread_id,
+                            llm=self._llm,
+                            checkpointer=saver,
+                            trace_options=agent_main.ClaimTraceOptions(
+                                tags=["service"],
+                                flush=True,
+                            ),
+                        )
+                        return metrics.reply
+                    except Exception as exc:
+                        delete_thread(thread_id, checkpointer=saver)
+                        if isinstance(exc, ClaimCancelledError) or token.is_cancelled():
+                            return f"{claim_id}: stopped"
+                        failed = _record_claim_failure(claim_id, str(exc))
+                        if failed is None or failed.get("status") != "waiting":
+                            outcome = f"{claim_id}: failed ({exc})"
+                            break
+            return outcome
+        finally:
+            self._release_claim_slot(claim_id, token)
+
+    def _resume_claim_worker(
+        self,
+        claim_id: str,
+        resume_payload: dict[str, Any],
+        token: RunCancellationToken,
+    ) -> str:
+        """Resume a paused claim graph after a handler responds in the Inbox."""
+        if token.is_cancelled():
+            self._release_claim_slot(claim_id, token)
+            return f"{claim_id}: stopped"
         saver = self._claim_saver()
         thread_id = _resolve_thread_id(claim_id)
         try:
-            for _ in range(MAX_ATTEMPTS_BEFORE_HANDLER):
-                try:
-                    metrics = agent_main.run_claim_with_metrics(
-                        claim_id,
-                        thread_id=thread_id,
+            with use_cancel_token(token):
+                metrics = agent_main.resume_claim(
+                    claim_id,
+                    resume_payload=resume_payload,
+                    thread_id=thread_id,
+                    run_options=agent_main.ClaimRunOptions(
                         llm=self._llm,
                         checkpointer=saver,
                         trace_options=agent_main.ClaimTraceOptions(
-                            tags=["service"],
+                            tags=["service", "inbox-resume"],
                             flush=True,
                         ),
-                    )
-                    return metrics.reply
-                except Exception as exc:
-                    delete_thread(thread_id, checkpointer=saver)
-                    failed = _record_claim_failure(claim_id, str(exc))
-                    if failed is None or failed.get("status") != "waiting":
-                        return f"{claim_id}: failed ({exc})"
-            return f"{claim_id}: left for handler"
-        finally:
-            with self._lock:
-                self._active_claims.discard(claim_id)
-                self._futures.pop(claim_id, None)
-
-    def _resume_claim_worker(
-        self, claim_id: str, resume_payload: dict[str, Any]
-    ) -> str:
-        """Resume a paused claim graph after a handler responds in the Inbox."""
-        saver = self._claim_saver()
-        thread_id = _resolve_thread_id(claim_id)
-        try:
-            metrics = agent_main.resume_claim(
-                claim_id,
-                resume_payload=resume_payload,
-                thread_id=thread_id,
-                run_options=agent_main.ClaimRunOptions(
-                    llm=self._llm,
-                    checkpointer=saver,
-                    trace_options=agent_main.ClaimTraceOptions(
-                        tags=["service", "inbox-resume"],
-                        flush=True,
                     ),
-                ),
-            )
-            return metrics.reply
+                )
+                return metrics.reply
+        except ClaimCancelledError:
+            delete_thread(thread_id, checkpointer=saver)
+            return f"{claim_id}: stopped"
         except Exception as exc:
+            if token.is_cancelled():
+                delete_thread(thread_id, checkpointer=saver)
+                return f"{claim_id}: stopped"
             _record_claim_failure(claim_id, f"Resume failed: {exc}")
             return f"{claim_id}: resume failed ({exc})"
         finally:
-            with self._lock:
-                self._active_claims.discard(claim_id)
-                self._futures.pop(claim_id, None)
+            self._release_claim_slot(claim_id, token)
 
     def submit_claims(self, claim_ids: list[str]) -> list[str]:
         """Schedule claim IDs for parallel execution, skipping already active ones."""
@@ -162,8 +196,12 @@ class ClaimAgentRunner:
             for cid in dict.fromkeys(claim_ids):
                 if cid in self._active_claims:
                     continue
+                token = RunCancellationToken()
                 self._active_claims.add(cid)
-                self._futures[cid] = self._executor.submit(self._run_claim_worker, cid)
+                self._cancel_tokens[cid] = token
+                self._futures[cid] = self._executor.submit(
+                    self._run_claim_worker, cid, token
+                )
                 accepted.append(cid)
         return accepted
 
@@ -172,11 +210,40 @@ class ClaimAgentRunner:
         with self._lock:
             if claim_id in self._active_claims:
                 return False
+            token = RunCancellationToken()
             self._active_claims.add(claim_id)
+            self._cancel_tokens[claim_id] = token
             self._futures[claim_id] = self._executor.submit(
-                self._resume_claim_worker, claim_id, resume_payload
+                self._resume_claim_worker, claim_id, resume_payload, token
             )
         return True
+
+    def stop_all(self) -> dict[str, Any]:
+        """Terminate all queued and running claim agents and their HTTP clients."""
+        with self._lock:
+            stopped_ids = sorted(self._active_claims)
+            futures = dict(self._futures)
+            tokens = list(self._cancel_tokens.values())
+            self._active_claims.clear()
+            self._futures.clear()
+            self._cancel_tokens.clear()
+
+        cancelled_queued = 0
+        for fut in futures.values():
+            if fut.cancel():
+                cancelled_queued += 1
+        for token in tokens:
+            token.cancel()
+
+        saver = self._claim_saver()
+        for cid in stopped_ids:
+            delete_thread(cid, checkpointer=saver)
+
+        return {
+            "status": "stopped",
+            "stopped_claim_ids": stopped_ids,
+            "cancelled_queued": cancelled_queued,
+        }
 
     def run_claims_blocking(self, claim_ids: list[str]) -> list[str]:
         """Run the specified claims in parallel and wait until all finish."""

@@ -37,12 +37,14 @@ export interface ClaimsQueueProps {
   claims: ClaimSummary[];
   selectedClaimId: string | null;
   checkedIds: string[];
+  activeWorkers: number;
   isDispatching: boolean;
   onSelectClaim: (claimId: string) => void;
   onToggleChecked: (claimId: string) => void;
   onSetCheckedIds: (claimIds: string[]) => void;
   onRunSelected: (claimIds: string[]) => void;
   onRunBatch: (limit: number) => void;
+  onStopAll: () => void;
   onResetSelected: (claimIds: string[]) => void;
   onResetAll: () => void;
 }
@@ -147,16 +149,84 @@ function QueueTable({
   );
 }
 
+function QueueBatchControls({
+  batchLimit,
+  waitingCount,
+  runningCount,
+  isDispatching,
+  onChangeBatchLimit,
+  onRunBatch,
+  onStopAll,
+  onResetAll,
+}: Readonly<{
+  batchLimit: number;
+  waitingCount: number;
+  runningCount: number;
+  isDispatching: boolean;
+  onChangeBatchLimit: (limit: number) => void;
+  onRunBatch: (limit: number) => void;
+  onStopAll: () => void;
+  onResetAll: () => void;
+}>) {
+  return (
+    <div className="topbar-controls">
+      <select
+        id="batch-limit-select"
+        className="handler-select"
+        aria-label="Batch run size"
+        value={String(batchLimit)}
+        disabled={isDispatching}
+        onChange={(e) => {
+          onChangeBatchLimit(Number(e.target.value));
+        }}
+      >
+        <option value="5">5 claims</option>
+        <option value="10">10 claims</option>
+        <option value="25">25 parallel</option>
+        <option value="75">All waiting (75)</option>
+      </select>
+      <button
+        type="button"
+        className="btn-primary"
+        disabled={isDispatching || waitingCount === 0}
+        onClick={() => {
+          onRunBatch(batchLimit);
+        }}
+      >
+        Run Batch ({String(Math.min(batchLimit, waitingCount))})
+      </button>
+      <button
+        type="button"
+        className="btn-rose"
+        disabled={runningCount === 0}
+        onClick={onStopAll}
+      >
+        {runningCount > 0 ? `Stop All (${String(runningCount)})` : "Stop All"}
+      </button>
+      <button
+        type="button"
+        className="btn-secondary"
+        disabled={isDispatching}
+        onClick={onResetAll}
+      >
+        Reset All
+      </button>
+    </div>
+  );
+}
+
 export function ClaimsQueue({
   claims,
   selectedClaimId,
   checkedIds,
+  activeWorkers,
   isDispatching,
   onSelectClaim,
   onToggleChecked,
   onSetCheckedIds,
   onRunSelected,
   onRunBatch,
+  onStopAll,
   onResetSelected,
   onResetAll,
 }: Readonly<ClaimsQueueProps>) {
@@ -178,6 +248,10 @@ export function ClaimsQueue({
   });
 
   const waitingCount = claims.filter((c) => c.status === "waiting").length;
+  const runningCount = Math.max(
+    activeWorkers,
+    claims.filter((c) => c.status === "in_progress").length,
+  );
   const checkedSet = new Set(checkedIds);
   const allVisibleChecked =
     filteredClaims.length > 0 &&
@@ -206,41 +280,16 @@ export function ClaimsQueue({
             total claims
           </p>
         </div>
-        <div className="topbar-controls">
-          <select
-            id="batch-limit-select"
-            className="handler-select"
-            aria-label="Batch run size"
-            value={String(batchLimit)}
-            disabled={isDispatching}
-            onChange={(e) => {
-              setBatchLimit(Number(e.target.value));
-            }}
-          >
-            <option value="5">5 claims</option>
-            <option value="10">10 claims</option>
-            <option value="25">25 parallel</option>
-            <option value="75">All waiting (75)</option>
-          </select>
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={isDispatching || waitingCount === 0}
-            onClick={() => {
-              onRunBatch(batchLimit);
-            }}
-          >
-            Run Batch ({String(Math.min(batchLimit, waitingCount))})
-          </button>
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={isDispatching}
-            onClick={onResetAll}
-          >
-            Reset All
-          </button>
-        </div>
+        <QueueBatchControls
+          batchLimit={batchLimit}
+          waitingCount={waitingCount}
+          runningCount={runningCount}
+          isDispatching={isDispatching}
+          onChangeBatchLimit={setBatchLimit}
+          onRunBatch={onRunBatch}
+          onStopAll={onStopAll}
+          onResetAll={onResetAll}
+        />
       </div>
 
       <div className="queue-toolbar">

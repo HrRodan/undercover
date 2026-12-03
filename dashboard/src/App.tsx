@@ -15,6 +15,7 @@ import {
   resetSelectedClaims,
   resetSingleClaim,
   respondToInboxItem,
+  stopAllClaims,
   triggerAllClaims,
   triggerClaimAgent,
   triggerSelectedClaims,
@@ -238,6 +239,7 @@ function useDashboardData() {
       if (!hasLiveWork && document.hidden) return;
       void refreshLiveData().catch(() => null);
     }, intervalMs);
+
     return () => {
       window.clearInterval(timer);
     };
@@ -333,6 +335,11 @@ export function App() {
       });
   };
 
+  const inspectClaim = (claimId: string) => {
+    data.selectClaim(claimId);
+    setActiveTab("workspace");
+  };
+
   return (
     <div className="app-shell">
       <Topbar
@@ -380,10 +387,9 @@ export function App() {
               claims={data.claims}
               selectedClaimId={data.selectedClaimId}
               checkedIds={checkedIds}
+              activeWorkers={data.agentStatus.active_workers}
               isDispatching={data.isDispatching}
-              onSelectClaim={(claimId) => {
-                data.selectClaim(claimId);
-              }}
+              onSelectClaim={data.selectClaim}
               onToggleChecked={(claimId) => {
                 setCheckedIds((prev) =>
                   prev.includes(claimId)
@@ -403,6 +409,12 @@ export function App() {
                 runDispatch(
                   () => triggerAllClaims(limit),
                   "Failed to dispatch waiting claims batch",
+                );
+              }}
+              onStopAll={() => {
+                runDispatch(
+                  () => stopAllClaims(),
+                  "Failed to stop running claim agents",
                 );
               }}
               onResetSelected={(ids) => {
@@ -451,21 +463,12 @@ export function App() {
             claimsById={claimsById}
             activeHandler={activeHandler}
             onRespond={handleRespondInbox}
-            onInspectClaim={(claimId) => {
-              data.selectClaim(claimId);
-              setActiveTab("workspace");
-            }}
+            onInspectClaim={inspectClaim}
           />
         ) : null}
 
         {activeTab === "payouts" ? (
-          <PayoutsView
-            payments={data.payments}
-            onInspectClaim={(claimId) => {
-              data.selectClaim(claimId);
-              setActiveTab("workspace");
-            }}
-          />
+          <PayoutsView payments={data.payments} onInspectClaim={inspectClaim} />
         ) : null}
 
         {activeTab === "instructions" ? (

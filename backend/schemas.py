@@ -383,6 +383,14 @@ class RunAcceptedResponse(BaseModel):
     agent_notified: bool
 
 
+class StopAllResponse(BaseModel):
+    """Response returned after stopping all running and queued claim agents."""
+
+    status: str
+    stopped_claim_ids: list[str]
+    agent_notified: bool
+
+
 class ResetSelectedClaimsRequest(BaseModel):
     """Request body for resetting a selected group of claims."""
 

@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
@@ -12,6 +13,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 from pydantic import SecretStr
 
+from agent.cancellation import get_cancel_token
 from agent.checkpointer import get_checkpointer
 from agent.config import get_agent_config
 from agent.graph import ClaimDecision, build_claim_graph, fetch_claim_system_prompt
@@ -96,7 +98,10 @@ def fetch_instructions() -> str:
     return str(payload.get("claim_instructions") or payload["instructions"])
 
 
-def model(reasoning_effort: str | None = None) -> ChatOpenAI:
+def model(
+    reasoning_effort: str | None = None,
+    http_client: httpx.Client | None = None,
+) -> ChatOpenAI:
     """Return the configured OpenRouter ChatOpenAI model for the Claim Agent."""
     cfg = get_agent_config()
     effort = (
@@ -109,6 +114,7 @@ def model(reasoning_effort: str | None = None) -> ChatOpenAI:
         reasoning_effort=effort,
         timeout=cfg.model_timeout_seconds,
         max_retries=cfg.model_max_retries,
+        http_client=http_client,
         extra_body={"usage": {"include": True}},
     )
 
@@ -225,7 +231,16 @@ def _invoke_claim_graph(
     )
     cfg = get_agent_config()
     saver = opts.checkpointer or get_checkpointer()
-    graph = build_claim_graph(opts.llm or model(), saver)
+    managed_http_client: httpx.Client | None = None
+    cancel_token = get_cancel_token()
+    if opts.llm is not None:
+        active_llm: BaseChatModel = opts.llm
+    else:
+        managed_http_client = httpx.Client(timeout=cfg.model_timeout_seconds)
+        if cancel_token is not None:
+            cancel_token.register_client(managed_http_client)
+        active_llm = model(http_client=managed_http_client)
+    graph = build_claim_graph(active_llm, saver)
     trace_spec = _build_trace_spec(claim_id, thread_id, phase, options)
     started = time.perf_counter()
 
@@ -285,6 +300,10 @@ def _invoke_claim_graph(
                 interrupt_payload=interrupt_payload,
             )
     finally:
+        if managed_http_client is not None:
+            if cancel_token is not None:
+                cancel_token.unregister_client(managed_http_client)
+            managed_http_client.close()
         if options.flush:
             flush_traces()
 

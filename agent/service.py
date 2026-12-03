@@ -82,6 +82,12 @@ def reset_all_threads(payload: ResetThreadsRequest) -> dict[str, Any]:
     return {"status": "ok", "deleted": deleted}
 
 
+@app.post("/stop", operation_id="stop_all_runs")
+def stop_all_runs() -> dict[str, Any]:
+    """Stop all running and queued claim agents and terminate in-flight responses."""
+    return get_runner().stop_all()
+
+
 @app.post("/recover", operation_id="recover_claims")
 def recover_claims() -> dict[str, Any]:
     """Recover any claims interrupted by a restart or answered while offline."""

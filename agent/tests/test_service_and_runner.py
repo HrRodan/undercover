@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -14,6 +15,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent import __main__ as agent_cli
+from agent import cancellation
 from agent import main as agent_main
 from agent import runner as agent_runner
 from agent import service as agent_service
@@ -198,3 +200,78 @@ def test_cli_entry_point_single_and_capped(
     )
     assert agent_cli.main_cli(["--cap", "2", "--concurrency", "2"]) == 0
     assert len(isolated_backend.get("/api/payments").json()) == 3
+
+
+def test_stop_all_terminates_inflight_response_and_http_clients(
+    isolated_backend: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify stop_all closes HTTP clients and aborts blocked runs cleanly."""
+    # 1. Direct token test: cancel() closes httpx.Client and raises on check()
+    token = cancellation.RunCancellationToken()
+    http_client = httpx.Client(base_url="http://127.0.0.1:8000")
+    token.register_client(http_client)
+    assert not http_client.is_closed
+    token.cancel()
+    assert http_client.is_closed
+    with pytest.raises(cancellation.ClaimCancelledError):
+        token.check()
+    with pytest.raises(cancellation.ClaimCancelledError):
+        token.register_client(httpx.Client(base_url="http://127.0.0.1:8000"))
+
+    # 2. Runner + /stop endpoint test: abort an in-flight blocked model response
+    started_event = threading.Event()
+    unblocked_event = threading.Event()
+
+    class BlockingStubModel(GenericFakeChatModel):
+        """Stub model that blocks in-flight until its active cancel token fires."""
+
+        def bind_tools(self, tools: Any, **kwargs: Any) -> "BlockingStubModel":
+            return self
+
+        def _generate(
+            self,
+            messages: list[Any],
+            stop: list[str] | None = None,
+            run_manager: Any = None,
+            **kwargs: Any,
+        ) -> ChatResult:
+            started_event.set()
+            active_token = cancellation.get_cancel_token()
+            assert active_token is not None
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                if active_token.is_cancelled():
+                    unblocked_event.set()
+                    raise RuntimeError("Simulated closed HTTP stream")
+                time.sleep(0.02)
+            return ChatResult(
+                generations=[ChatGeneration(message=AIMessage(content="Never reached"))]
+            )
+
+    saver = InMemorySaver()
+    test_runner = agent_runner.ClaimAgentRunner(
+        max_concurrency=2,
+        llm=BlockingStubModel(messages=iter([])),
+        checkpointer=saver,
+    )
+    monkeypatch.setattr(agent_service, "get_runner", lambda: test_runner)
+    svc = TestClient(agent_service.app)
+    try:
+        res = svc.post("/runs", json={"claim_ids": ["CLM-1001", "CLM-1002"]})
+        assert res.status_code == 200
+        assert started_event.wait(timeout=3.0)
+
+        stop_res = svc.post("/stop")
+        assert stop_res.status_code == 200
+        stop_body = stop_res.json()
+        assert stop_body["status"] == "stopped"
+        assert set(stop_body["stopped_claim_ids"]) == {"CLM-1001", "CLM-1002"}
+        assert unblocked_event.wait(timeout=3.0)
+        assert svc.get("/health").json()["active_workers"] == 0
+
+        # Stopped claims must not increment attempts or become left_for_handler
+        claim = isolated_backend.get("/api/claims/CLM-1001").json()
+        assert claim["attempts"] == 0
+        assert claim["status"] != "left_for_handler"
+    finally:
+        test_runner.shutdown(wait_for_tasks=True)

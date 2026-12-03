@@ -41,6 +41,7 @@ from backend.schemas import (
     SectionReadRequest,
     SignOffRequest,
     StepRequest,
+    StopAllResponse,
     UpsertInboxItemRequest,
 )
 
@@ -373,6 +374,24 @@ def run_all_claims(
         status="accepted" if dispatched else "skipped",
         claim_ids=dispatched,
         agent_notified=notified,
+    )
+
+
+@app.post("/api/claims/stop-all", operation_id="stop_all_claims")
+def stop_all_claims(session: DbSession) -> StopAllResponse:
+    """Stop all running claim agents and return in-progress claims to waiting."""
+    agent_reply = agent_client.notify_stop_all()
+    agent_stopped = (
+        [str(cid) for cid in agent_reply.get("stopped_claim_ids", [])]
+        if agent_reply is not None
+        else []
+    )
+    db_stopped = db.stop_in_progress_claims(session)
+    merged = list(dict.fromkeys([*agent_stopped, *db_stopped]))
+    return StopAllResponse(
+        status="stopped",
+        stopped_claim_ids=merged,
+        agent_notified=agent_reply is not None,
     )
 
 

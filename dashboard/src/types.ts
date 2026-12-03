@@ -218,6 +218,12 @@ export interface RunAcceptedResponse {
   agent_notified: boolean;
 }
 
+export interface StopAllResponse {
+  status: string;
+  stopped_claim_ids: string[];
+  agent_notified: boolean;
+}
+
 export interface InboxRespondResponse {
   claim: ClaimDetail;
   inbox_item: HandlerInboxItem;

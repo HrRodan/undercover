@@ -15,6 +15,7 @@ import type {
   PolicyDetail,
   PolicyWordingResponse,
   RunAcceptedResponse,
+  StopAllResponse,
 } from "./types";
 
 const USD_FORMATTER = new Intl.NumberFormat("en-US", {
@@ -126,6 +127,12 @@ export async function triggerAllClaims(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ limit }),
+  });
+}
+
+export async function stopAllClaims(): Promise<StopAllResponse> {
+  return requestJson<StopAllResponse>("/api/claims/stop-all", {
+    method: "POST",
   });
 }
 

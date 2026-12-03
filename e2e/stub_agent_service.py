@@ -65,3 +65,10 @@ async def reset_all(request: Request) -> dict[str, Any]:
     body = await request.json()
     RECORDED_CALLS.append({"method": "POST", "url": "/reset", "body": body})
     return {"status": "ok", "deleted": len(body.get("claim_ids", []))}
+
+
+@app.post("/stop")
+def stop_all() -> dict[str, Any]:
+    """Record a stop-all termination call."""
+    RECORDED_CALLS.append({"method": "POST", "url": "/stop", "body": None})
+    return {"status": "stopped", "stopped_claim_ids": [], "cancelled_queued": 0}
