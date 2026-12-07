@@ -15,6 +15,8 @@ from backend.models import (
     ClaimsManualRecord,
     CompanyRecord,
     CustomerRecord,
+    EvalAnswerKeyRecord,
+    EvalClaimTemplateRecord,
     HandlerRecord,
     InstructionsRecord,
     PlanRecord,
@@ -23,6 +25,23 @@ from backend.models import (
 )
 
 DATA_DIR = DEFAULT_DATA_DIR
+
+EVAL_DATASET_SOURCES: tuple[tuple[str, str, str, str], ...] = (
+    ("eval", "standard", "claims.json", "evals/decisions.json"),
+    (
+        "held_out",
+        "standard",
+        "evals/held_out_claims.json",
+        "evals/held_out_decisions.json",
+    ),
+    ("harder", "hard", "evals/harder/claims.json", "evals/harder/decisions.json"),
+    (
+        "even_harder",
+        "even_harder",
+        "evals/even_harder/claims.json",
+        "evals/even_harder/decisions.json",
+    ),
+)
 
 EXTRA_TIER_SOURCES: tuple[tuple[str, str, str, str], ...] = (
     (
@@ -364,12 +383,57 @@ def _seed_claims(session: Session) -> None:
             queue_order += 1
 
 
+def _seed_eval_datasets(session: Session) -> None:
+    """Seed isolated evaluation claim templates and handler answer keys."""
+    for dataset, tier, claims_file, decisions_file in EVAL_DATASET_SOURCES:
+        claims_path = _resolve_data_path(claims_file)
+        decisions_path = _resolve_data_path(decisions_file)
+        if not claims_path.is_file() or not decisions_path.is_file():
+            continue
+        raw_claims: list[dict[str, Any]] = json.loads(
+            claims_path.read_text(encoding="utf-8")
+        )
+        raw_decisions: list[dict[str, Any]] = json.loads(
+            decisions_path.read_text(encoding="utf-8")
+        )
+        decisions_by_id = {str(d["claim_id"]): d for d in raw_decisions}
+
+        for idx, clm in enumerate(raw_claims):
+            cid = str(clm["claim_id"])
+            label = decisions_by_id.get(cid)
+            is_tiny = bool(label.get("tiny", False)) if label else False
+            session.add(
+                EvalClaimTemplateRecord(
+                    dataset=dataset,
+                    claim_id=cid,
+                    tier=tier,
+                    sort_order=idx,
+                    tiny=is_tiny,
+                    claim_json=json.dumps(clm),
+                )
+            )
+            if label is not None:
+                session.add(
+                    EvalAnswerKeyRecord(
+                        dataset=dataset,
+                        claim_id=cid,
+                        decision=str(label["decision"]),
+                        payout=round(float(label.get("payout") or 0.0), 2),
+                        reason=str(label.get("reason") or ""),
+                        tiny=is_tiny,
+                        difficulty=str(label.get("difficulty") or tier),
+                        reference=str(label.get("reference") or ""),
+                    )
+                )
+
+
 def seed_all(session: Session) -> None:
     """Run all initial database seeders within the provided session."""
     _seed_company_and_docs(session)
     _seed_plans_and_add_ons(session)
     _seed_policies_customers_handlers(session)
     _seed_claims(session)
+    _seed_eval_datasets(session)
 
 
 _SYNCED_DOC_KEYS: set[tuple[int, str, str]] = set()

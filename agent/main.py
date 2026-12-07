@@ -17,7 +17,7 @@ from langgraph.types import Command
 from pydantic import SecretStr
 
 from agent.cancellation import ClaimCancelledError, get_cancel_token
-from agent.checkpointer import new_checkpointer
+from agent.checkpointer import delete_thread, new_checkpointer
 from agent.config import get_agent_config
 from agent.graph import (
     ClaimDecision,
@@ -496,10 +496,15 @@ def work_claim_for_run(
     state_cfg: RunnableConfig = {"configurable": {"thread_id": effective_thread}}
     existing = graph.get_state(state_cfg)
     if existing.next and not existing.interrupts:
-        return _invoke_claim_graph(claim_id, effective_thread, None, "recover", opts)
-    return _invoke_claim_graph(
-        claim_id, effective_thread, {"claim_id": claim_id}, "run", opts
-    )
+        metrics = _invoke_claim_graph(claim_id, effective_thread, None, "recover", opts)
+    else:
+        metrics = _invoke_claim_graph(
+            claim_id, effective_thread, {"claim_id": claim_id}, "run", opts
+        )
+    if opts.is_eval:
+        with suppress(Exception):
+            delete_thread(effective_thread, checkpointer=saver)
+    return metrics
 
 
 def resume_claim(

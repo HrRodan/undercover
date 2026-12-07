@@ -23,6 +23,14 @@ class StartDispatchRequest(BaseModel):
     concurrency: int = Field(ge=1, le=25)
 
 
+class StartEvaluationRequest(BaseModel):
+    """Request body starting an evaluation run on a dataset at concurrency N."""
+
+    dataset: str
+    tiny_only: bool
+    concurrency: int = Field(ge=1, le=25)
+
+
 class ResumeClaimRequest(BaseModel):
     """Request body carrying a handler's Inbox response to resume a paused claim."""
 
@@ -64,6 +72,17 @@ def start_dispatch_run(payload: StartDispatchRequest) -> dict[str, Any]:
     """Start a background swarm dispatch at concurrency N, refusing if one is active."""
     try:
         return get_runner().start_dispatch(payload.concurrency)
+    except ActiveRunConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/evaluate", operation_id="start_evaluation_run")
+def start_evaluation_run(payload: StartEvaluationRequest) -> dict[str, Any]:
+    """Start a background evaluation run at concurrency N, refusing if one is active."""
+    try:
+        return get_runner().start_evaluation(
+            payload.dataset, payload.tiny_only, payload.concurrency
+        )
     except ActiveRunConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

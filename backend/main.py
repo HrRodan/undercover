@@ -41,6 +41,8 @@ from backend.schemas import (
     PayRequest,
     PolicyDetail,
     PolicyWordingResponse,
+    PrepareEvaluationRequest,
+    PrepareEvaluationResponse,
     RecordModelCallRequest,
     RecordWorkSegmentRequest,
     RegisterRunClaimsRequest,
@@ -48,9 +50,11 @@ from backend.schemas import (
     RunAcceptedResponse,
     RunAllClaimsRequest,
     RunSelectedClaimsRequest,
+    ScoreEvaluationRequest,
     SectionReadRequest,
     SignOffRequest,
     StartDispatchRequest,
+    StartEvaluationRequest,
     StartRunAcceptedResponse,
     StepRequest,
     StopAllResponse,
@@ -491,6 +495,54 @@ def finish_agent_run(
 def stop_running_agent_runs(session: DbSession) -> StopRunningRunsResponse:
     """Mark every currently running dispatch or evaluation as stopped."""
     return StopRunningRunsResponse(stopped_run_ids=db.stop_running_agent_runs(session))
+
+
+@app.post("/api/evaluations/start", operation_id="start_evaluation")
+def start_evaluation(payload: StartEvaluationRequest) -> StartRunAcceptedResponse:
+    """Start a labelled dataset evaluation at concurrency N via the Agent Service."""
+    status_code, body = agent_client.start_evaluation(
+        payload.dataset, payload.tiny_only, payload.concurrency
+    )
+    if status_code >= _HTTP_ERROR_MIN:
+        raise HTTPException(
+            status_code=status_code,
+            detail=str(body.get("detail") or "Unable to start evaluation."),
+        )
+    return StartRunAcceptedResponse(
+        status=str(body.get("status", "accepted")),
+        run_id=str(body.get("run_id", "")),
+        kind="evaluation",
+        concurrency=int(body.get("concurrency", payload.concurrency)),
+        message=str(body.get("message", "Evaluation started.")),
+    )
+
+
+@app.post("/api/evaluations/prepare", operation_id="prepare_evaluation")
+def prepare_evaluation(
+    payload: PrepareEvaluationRequest, session: DbSession
+) -> PrepareEvaluationResponse:
+    """Create an evaluation run and provision isolated claim copies."""
+    return db.prepare_evaluation_run(session, payload)
+
+
+@app.post("/api/evaluations/{run_id}/score", operation_id="score_evaluation")
+def score_evaluation(
+    run_id: str, payload: ScoreEvaluationRequest, session: DbSession
+) -> AgentRunDetail:
+    """Finalize an evaluation run and score all copies against handler decisions."""
+    return db.score_evaluation_run(session, run_id, payload.status)
+
+
+@app.get("/api/evaluations", operation_id="list_evaluations")
+def list_evaluations(session: DbSession) -> list[AgentRunSummary]:
+    """Return all evaluation runs ordered newest first for the Scoreboard."""
+    return db.list_agent_runs(session, kind="evaluation")
+
+
+@app.get("/api/evaluations/{run_id}", operation_id="get_evaluation")
+def get_evaluation(run_id: str, session: DbSession) -> AgentRunDetail:
+    """Return one evaluation run with scored per-claim comparisons."""
+    return db.get_agent_run_detail(session, run_id)
 
 
 @app.post("/api/claims/stop-all", operation_id="stop_all_claims")

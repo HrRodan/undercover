@@ -356,6 +356,110 @@ class ClaimAgentRunner:
             "message": f"Started dispatch {run_id} with N={clamped}.",
         }
 
+    def _score_backend_evaluation(self, run_id: str, status: str) -> None:
+        """Ask the backend to score and finalize an evaluation run."""
+        with suppress(Exception), get_backend_client() as client:
+            client.post(f"/api/evaluations/{run_id}/score", json={"status": status})
+
+    def _execute_evaluation_run(
+        self,
+        run_id: str,
+        dataset: str,
+        tiny_only: bool,
+        concurrency: int,
+        token: RunCancellationToken,
+    ) -> None:
+        """Background thread provisioning copies, dispatching them, and scoring."""
+        cfg = get_agent_config()
+        final_status = "completed"
+        copy_ids: list[str] = []
+        try:
+            with get_backend_client() as client:
+                prep_res = client.post(
+                    "/api/evaluations/prepare",
+                    json={
+                        "run_id": run_id,
+                        "dataset": dataset,
+                        "tiny_only": tiny_only,
+                        "concurrency": concurrency,
+                        "model_name": cfg.claim_model_name,
+                        "reasoning_effort": cfg.claim_reasoning_effort or "none",
+                    },
+                )
+                prep_res.raise_for_status()
+                copy_ids = [str(cid) for cid in prep_res.json().get("claim_ids", [])]
+            if copy_ids and not token.is_cancelled():
+                with self._lock:
+                    self._active_claims.update(copy_ids)
+                dispatcher.dispatch_claims(
+                    dispatcher.DispatchOptions(
+                        concurrency=concurrency,
+                        run_id=run_id,
+                        is_eval=True,
+                        claim_ids=copy_ids,
+                        llm=self._llm,
+                        checkpointer=self._checkpointer,
+                        cancel_token=token,
+                        on_claim_start=self._mark_swarm_claim_start,
+                        on_claim_finish=self._mark_swarm_claim_finish,
+                    )
+                )
+            if token.is_cancelled():
+                final_status = "stopped"
+        except Exception:
+            final_status = "stopped" if token.is_cancelled() else "failed"
+        finally:
+            if copy_ids:
+                saver = self._claim_saver()
+                for cid in copy_ids:
+                    with suppress(Exception):
+                        delete_thread(cid, checkpointer=saver)
+            self._score_backend_evaluation(run_id, final_status)
+            with self._lock:
+                if self._active_run_id == run_id:
+                    self._active_run_id = None
+                    self._active_run_kind = None
+                    self._active_run_cancel = None
+                    self._active_run_thread = None
+                self._active_claims = set(self._cancel_tokens.keys())
+
+    def start_evaluation(
+        self, dataset: str, tiny_only: bool, concurrency: int
+    ) -> dict[str, Any]:
+        """Start one background evaluation at concurrency N, or raise 409."""
+        clamped = max(1, min(dispatcher.MAX_SWARM_CONCURRENCY, int(concurrency)))
+        run_id = (
+            f"EVL-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+        )
+        token = RunCancellationToken()
+        with self._lock:
+            if self._active_run_id is not None:
+                raise ActiveRunConflictError(
+                    f"A {self._active_run_kind} run ({self._active_run_id}) "
+                    "is already running."
+                )
+            self._active_run_id = run_id
+            self._active_run_kind = "evaluation"
+            self._active_run_cancel = token
+            worker = threading.Thread(
+                target=self._execute_evaluation_run,
+                args=(run_id, dataset, tiny_only, clamped, token),
+                name=f"eval-{run_id}",
+                daemon=True,
+            )
+            self._active_run_thread = worker
+        worker.start()
+        subset = "tiny (5)" if tiny_only else "full (25)"
+        return {
+            "status": "accepted",
+            "run_id": run_id,
+            "kind": "evaluation",
+            "concurrency": clamped,
+            "message": (
+                f"Started evaluation {run_id} on {dataset} {subset} with N={clamped}."
+            ),
+        }
+
     def wait_active_run(self, timeout: float | None = None) -> None:
         """Wait for any currently running dispatch or evaluation thread to finish."""
         with self._lock:

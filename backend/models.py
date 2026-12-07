@@ -380,3 +380,34 @@ class InstructionsRecord(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     instructions: Mapped[str] = mapped_column(Text)
     claim_instructions: Mapped[str] = mapped_column(Text, default="")
+
+
+class EvalClaimTemplateRecord(Base):
+    """Isolated claim templates used to spawn evaluation copies off the queue."""
+
+    __tablename__ = "eval_claim_templates"
+    __table_args__ = (
+        Index("ix_eval_templates_dataset_order", "dataset", "sort_order"),
+    )
+
+    dataset: Mapped[str] = mapped_column(String(64), primary_key=True)
+    claim_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tier: Mapped[str] = mapped_column(String(32), default="standard")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    tiny: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    claim_json: Mapped[str] = mapped_column(Text)
+
+
+class EvalAnswerKeyRecord(Base):
+    """Isolated ground-truth handler decisions read exclusively by backend scoring."""
+
+    __tablename__ = "eval_answer_keys"
+
+    dataset: Mapped[str] = mapped_column(String(64), primary_key=True)
+    claim_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    decision: Mapped[str] = mapped_column(String(32))
+    payout: Mapped[float] = mapped_column(Float, default=0.0)
+    reason: Mapped[str] = mapped_column(Text)
+    tiny: Mapped[bool] = mapped_column(Boolean, default=False)
+    difficulty: Mapped[str] = mapped_column(String(64), default="")
+    reference: Mapped[str] = mapped_column(String(200), default="")

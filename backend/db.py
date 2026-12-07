@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from backend import documents, runs, telemetry
+from backend import documents, evaluations, runs, telemetry
 from backend.config import (
     DEFAULT_DATA_DIR,
     get_backend_config,
@@ -64,6 +64,8 @@ from backend.schemas import (
     InboxRespondRequest,
     InstructionsResponse,
     PolicyWordingResponse,
+    PrepareEvaluationRequest,
+    PrepareEvaluationResponse,
     RecordModelCallRequest,
     RecordWorkSegmentRequest,
     UpsertInboxItemRequest,
@@ -169,6 +171,8 @@ def _schema_needs_upgrade(engine: Engine) -> bool:
         "claim_work_segments",
         "agent_runs",
         "agent_run_claims",
+        "eval_claim_templates",
+        "eval_answer_keys",
     }
     if not required_tables.issubset(tables):
         return True
@@ -547,6 +551,18 @@ def stop_running_agent_runs(session: Session) -> list[str]:
     return runs.stop_running_runs(session, _WRITE_LOCK)
 
 
+def prepare_evaluation_run(
+    session: Session, payload: PrepareEvaluationRequest
+) -> PrepareEvaluationResponse:
+    """Create an evaluation run and provision isolated claim copies."""
+    return evaluations.prepare_evaluation(session, payload, _WRITE_LOCK)
+
+
+def score_evaluation_run(session: Session, run_id: str, status: str) -> AgentRunDetail:
+    """Finalize an evaluation run and score its copies against eval_answer_keys."""
+    return evaluations.score_evaluation(session, run_id, status, _WRITE_LOCK)
+
+
 def record_step(session: Session, claim_id: str, message: str) -> ClaimDetail:
     """Append a step to a claim and mark waiting claims as in_progress."""
     with _WRITE_LOCK:
@@ -675,6 +691,20 @@ def pay_claim_amount(session: Session, claim_id: str, amount: float) -> ClaimDet
                 ),
             )
 
+        if claim.is_eval_copy:
+            now = _utc_now()
+            claim.payment_status = "paid"
+            claim.amount_paid = rounded_amount
+            claim.status = "decided"
+            claim.updated_at = now
+            _append_step(
+                session,
+                claim_id,
+                f"Simulated evaluation payout of ${rounded_amount:,.2f}",
+            )
+            session.commit()
+            return claim_to_detail(session, claim)
+
         handler_name: str | None = None
         if claim.signed_off_by:
             handler = session.scalar(
@@ -743,6 +773,11 @@ def upsert_inbox_item(
     """Idempotently create or update a pending handler inbox item for a claim."""
     with _WRITE_LOCK:
         claim = get_claim_or_404(session, claim_id)
+        if claim.is_eval_copy:
+            raise HTTPException(
+                status_code=409,
+                detail="Evaluation copies cannot enter the Handler Inbox.",
+            )
         existing = session.scalar(
             select(HandlerInboxItemRecord).where(
                 HandlerInboxItemRecord.claim_id == claim_id,
@@ -952,6 +987,11 @@ def sign_off_claim_payout(
     """Record handler sign-off on a held claim without issuing payment synchronously."""
     with _WRITE_LOCK:
         claim = get_claim_or_404(session, claim_id)
+        if claim.is_eval_copy:
+            raise HTTPException(
+                status_code=409,
+                detail="Evaluation copies cannot be signed off.",
+            )
         handler = session.scalar(
             select(HandlerRecord).where(HandlerRecord.handler_id == handler_id)
         )
@@ -1000,7 +1040,10 @@ def stop_in_progress_claims(session: Session) -> list[str]:
     with _WRITE_LOCK:
         in_progress = session.scalars(
             select(ClaimRecord)
-            .where(ClaimRecord.status == "in_progress")
+            .where(
+                ClaimRecord.is_eval_copy.is_(False),
+                ClaimRecord.status == "in_progress",
+            )
             .order_by(ClaimRecord.queue_order)
         ).all()
         stopped_ids: list[str] = []

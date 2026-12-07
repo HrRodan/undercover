@@ -170,7 +170,7 @@ def test_init_db_and_seed_cli_are_idempotent(
 def test_decisions_and_security_files_are_never_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify seeding never reads ground-truth decisions.json or data/security/."""
+    """Verify data/security/ is never read and held-out/answer keys stay isolated."""
     db_file = tmp_path / "restricted_check.db"
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(db_file))
 
@@ -188,12 +188,19 @@ def test_decisions_and_security_files_are_never_read(
 
     accessed_names = {p.name for p in accessed_paths}
     accessed_parts = {part for p in accessed_paths for part in p.parts}
-    assert "decisions.json" not in accessed_names
-    assert "held_out_decisions.json" not in accessed_names
-    assert "held_out_claims.json" not in accessed_names
     assert "security" not in accessed_parts
     assert "policy_wording.md" in accessed_names
     assert "claims_manual.md" in accessed_names
+
+    # Held-out claims never appear in operational claims
+    session_gen = db.get_session()
+    session = next(session_gen)
+    try:
+        op_ids = {c.claim_id for c in db.list_claims(session)}
+        assert len(op_ids) == 75
+        assert not any(cid.startswith("CLM-11") for cid in op_ids)
+    finally:
+        session_gen.close()
 
     db_source = Path(db.__file__).read_text(encoding="utf-8")
     models_source = Path(db.__file__).with_name("models.py").read_text(encoding="utf-8")

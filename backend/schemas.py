@@ -713,6 +713,43 @@ class StopRunningRunsResponse(BaseModel):
     stopped_run_ids: list[str]
 
 
+EvalDatasetName = Literal["eval", "held_out", "harder", "even_harder"]
+
+
+class StartEvaluationRequest(BaseModel):
+    """Request body for starting an evaluation run on a labelled dataset."""
+
+    dataset: EvalDatasetName
+    tiny_only: bool
+    concurrency: int = Field(ge=1, le=25)
+
+
+class PrepareEvaluationRequest(BaseModel):
+    """Request body for provisioning isolated claim copies for one evaluation run."""
+
+    run_id: str
+    dataset: EvalDatasetName
+    tiny_only: bool
+    concurrency: int = Field(ge=1, le=25)
+    model_name: str
+    reasoning_effort: str
+
+
+class PrepareEvaluationResponse(BaseModel):
+    """Isolated claim copy IDs provisioned for an evaluation run."""
+
+    run_id: str
+    dataset: EvalDatasetName
+    tiny_only: bool
+    claim_ids: list[str]
+
+
+class ScoreEvaluationRequest(BaseModel):
+    """Request body finalizing and scoring an evaluation run."""
+
+    status: Literal["completed", "stopped", "failed"]
+
+
 class PayoutLine(BaseModel):
     """One covered item or expense included in a payout calculation."""
 

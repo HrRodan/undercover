@@ -169,14 +169,14 @@ Seeds UnderCover's labelled datasets (`eval`, `held_out`, `harder`, `even_harder
 Storing `eval_claim_templates` and `eval_answer_keys` in dedicated tables guarantees that operational claim endpoints and the agent never see ground-truth decisions. Running evaluations on newly created copies with unique IDs through the exact same `agent/dispatcher.py` and `agent/graph.py` tests the real production agent end-to-end without mutating the operational queue, Handler Inbox, or Payouts Ledger — and requires no reseed between evaluations. Supporting all four labelled datasets (`eval`, `held_out`, `harder`, `even_harder`, each with Full 25 and Tiny 5) covers `docs/SWARM.md` completely while giving the student full visibility across every difficulty tier in the repo.
 
 #### Success Criteria
-- [ ] `npm run seed` populates `eval_claim_templates` and `eval_answer_keys` for `eval` (25, 5 tiny), `held_out` (25, 5 tiny), `harder` (25, 5 tiny), and `even_harder` (25, 5 tiny), while `GET /api/claims` still returns only the 75 operational claims (zero held-out or eval copies).
-- [ ] Unit/API tests verify:
+- [x] `npm run seed` populates `eval_claim_templates` and `eval_answer_keys` for `eval` (25, 5 tiny), `held_out` (25, 5 tiny), `harder` (25, 5 tiny), and `even_harder` (25, 5 tiny), while `GET /api/claims` still returns only the 75 operational claims (zero held-out or eval copies).
+- [x] Unit/API tests verify:
   - Running an evaluation with a stub model leaves operational queue counts, statuses, Handler Inbox, and Payouts Ledger completely unchanged.
   - Held over-limit approvals (`> $1,000`) on eval copies count as finished (`waiting_for_sign_off` or `decided`), create no Inbox item, and have their checkpoints cleared.
   - `POST /api/claims/{copy_id}/sign-off` and `POST /api/claims/{copy_id}/inbox` return HTTP `409`.
   - `GET /api/claims/{copy_id}` returns the copy's full record with `is_eval_copy: true` and contains zero answer-key fields (`handler_decision`, `handler_payout`, `handler_reason`, etc.).
   - Hand-verified scoring test confirms exact `decision_accuracy`, `accuracy` (payout within `$1`), `cost_of_mistakes` (`$1,500` wrongful decline, full payout for wrongful approval even if unpaid, `$50` needless referral, `abs(diff)` on right approval), `straight_through_rate`, undecided claims counted as `refer`, model cost per claim, avg/min/max time per claim, and total run time.
-- [ ] `npm run check:python` passes with `>= 80%` coverage.
+- [x] `npm run check:python` passes with `>= 80%` coverage.
 
 ---
 

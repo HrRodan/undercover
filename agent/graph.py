@@ -308,7 +308,19 @@ def tools_node(state: ClaimState) -> dict[str, Any]:
     results: list[ToolMessage] = []
     for call in tool_calls:
         check_cancelled()
-        if call.get("name") != "ask_handler":
+        if call.get("name") == "ask_handler":
+            results.append(
+                ToolMessage(
+                    content=(
+                        "No human handler is available during automated evaluation. "
+                        "Make your final decision (approve, decline, or refer) "
+                        "using the claim records, wording, and manual."
+                    ),
+                    tool_call_id=str(call.get("id", "ask-handler")),
+                    name="ask_handler",
+                )
+            )
+        else:
             results.append(
                 _execute_single_tool_call(
                     dict(call),
@@ -551,7 +563,7 @@ class _ModelNodes:
             res.raise_for_status()
             payload = res.json()
             needs_sign_off = bool(payload.get("needs_sign_off", False))
-            if needs_sign_off:
+            if needs_sign_off and not self._telemetry_ctx.is_eval:
                 inbox_res = client.post(
                     f"/api/claims/{claim_id}/inbox",
                     json={
@@ -574,6 +586,14 @@ class _ModelNodes:
             "needs_sign_off": needs_sign_off,
         }
 
+    def after_decide(self, state: ClaimState) -> Literal["approval", "pay", "__end__"]:
+        """Route approved claims; eval over-limit approvals finish without pausing."""
+        if state.get("decision") != "approve" or float(state.get("payout", 0.0)) <= 0:
+            return "__end__"
+        if state.get("needs_sign_off"):
+            return "__end__" if self._telemetry_ctx.is_eval else "approval"
+        return "pay"
+
     def after_agent(
         self, state: ClaimState
     ) -> Literal["tools", "queue_question", "decide"]:
@@ -584,7 +604,9 @@ class _ModelNodes:
         tool_calls = list(getattr(last_msg, "tool_calls", None) or [])
         if not tool_calls:
             return "decide"
-        if any(call.get("name") == "ask_handler" for call in tool_calls):
+        if not self._telemetry_ctx.is_eval and any(
+            call.get("name") == "ask_handler" for call in tool_calls
+        ):
             return "queue_question"
         return "tools"
 
@@ -619,7 +641,9 @@ def build_claim_graph(
     builder.add_edge("tools", "agent")
     builder.add_edge("queue_question", "ask_human")
     builder.add_edge("ask_human", "agent")
-    builder.add_conditional_edges("decide", after_decide, ["approval", "pay", END])
+    builder.add_conditional_edges(
+        "decide", model_nodes.after_decide, ["approval", "pay", END]
+    )
     builder.add_edge("pay", END)
 
     return builder.compile(checkpointer=checkpointer)
