@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -12,11 +13,16 @@ import {
   MOCK_AGENT_STATUS,
   MOCK_CLAIMS,
   MOCK_CUSTOMER,
+  MOCK_DISPATCH_RUN,
+  MOCK_EVAL_DETAIL,
+  MOCK_EVAL_SUMMARY,
   MOCK_HANDLERS,
   MOCK_INBOX_APPROVAL,
   MOCK_INBOX_QUESTION,
+  MOCK_METRICS_SUMMARY,
   MOCK_PAYMENTS,
   MOCK_POLICY,
+  TRACKED_SAMPLE,
 } from "./testFixtures";
 import type { ClaimSummary, HandlerInboxItem } from "./types";
 
@@ -37,6 +43,9 @@ const STATIC_GET_MAP: Record<string, unknown> = {
   "/api/handlers": MOCK_HANDLERS,
   "/api/payments": MOCK_PAYMENTS,
   "/api/agent/status": MOCK_AGENT_STATUS,
+  "/api/metrics/summary": MOCK_METRICS_SUMMARY,
+  "/api/runs": [MOCK_DISPATCH_RUN],
+  "/api/evaluations": [MOCK_EVAL_SUMMARY],
   "/api/instructions": {
     instructions: "You are the UnderCover Claim Agent.",
     claim_instructions: "You are the UnderCover Claim Agent.",
@@ -54,9 +63,23 @@ function createFetchMock() {
     if (url === "/api/claims") return jsonResponse(claimsState);
     if (url === "/api/inbox") return jsonResponse(inboxState);
     if (url in STATIC_GET_MAP) return jsonResponse(STATIC_GET_MAP[url]);
+    if (url.startsWith("/api/runs/")) return jsonResponse(MOCK_DISPATCH_RUN);
+    if (url.startsWith("/api/evaluations/"))
+      return jsonResponse(MOCK_EVAL_DETAIL);
     if (url.startsWith("/api/policies/")) return jsonResponse(MOCK_POLICY);
     if (url.startsWith("/api/customers/")) return jsonResponse(MOCK_CUSTOMER);
     const cid = url.split("/")[3];
+    if (cid.startsWith("EVAL-")) {
+      return jsonResponse(
+        makeDetail({
+          ...MOCK_CLAIMS[1],
+          claim_id: cid,
+          is_eval_copy: true,
+          eval_run_id: MOCK_EVAL_DETAIL.run_id,
+          tracking: TRACKED_SAMPLE,
+        }),
+      );
+    }
     const found = claimsState.find((c) => c.claim_id === cid) ?? claimsState[0];
     return jsonResponse(makeDetail(found));
   };
@@ -111,6 +134,24 @@ function createFetchMock() {
         status: "stopped",
         stopped_claim_ids: ["CLM-1003"],
         agent_notified: true,
+      });
+    }
+    if (url === "/api/dispatches/start") {
+      return jsonResponse({
+        status: "accepted",
+        run_id: MOCK_DISPATCH_RUN.run_id,
+        kind: "dispatch",
+        concurrency: 7,
+        message: "Dispatch started.",
+      });
+    }
+    if (url === "/api/evaluations/start") {
+      return jsonResponse({
+        status: "accepted",
+        run_id: MOCK_EVAL_DETAIL.run_id,
+        kind: "evaluation",
+        concurrency: 5,
+        message: "Evaluation started.",
       });
     }
     if (url.includes("/reset")) {
@@ -273,7 +314,10 @@ describe("UnderCover Durable Dashboard", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "CLM-1003" })).toBeTruthy();
+      const queue = screen.getByLabelText("Claims Queue");
+      expect(
+        within(queue).getByRole("button", { name: "CLM-1003" }),
+      ).toBeTruthy();
     });
 
     // Search claims
@@ -283,7 +327,8 @@ describe("UnderCover Durable Dashboard", () => {
     expect(screen.getByText("Showing 1 of 3 total claims")).toBeTruthy();
 
     // Inspect CLM-1003 to see inline Handler Action banner and click Send Back
-    fireEvent.click(screen.getByRole("button", { name: "CLM-1003" }));
+    const queue = screen.getByLabelText("Claims Queue");
+    fireEvent.click(within(queue).getByRole("button", { name: "CLM-1003" }));
     await waitFor(() => {
       expect(screen.getByLabelText("Handler Action Required")).toBeTruthy();
     });
@@ -311,12 +356,16 @@ describe("UnderCover Durable Dashboard", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "CLM-1003" })).toBeTruthy();
+      const queue = screen.getByLabelText("Claims Queue");
+      expect(
+        within(queue).getByRole("button", { name: "CLM-1003" }),
+      ).toBeTruthy();
       expect(screen.getByRole("button", { name: "Stop All (1)" })).toBeTruthy();
     });
 
     // Select CLM-1003 and switch active handler; selection must stay on CLM-1003
-    fireEvent.click(screen.getByRole("button", { name: "CLM-1003" }));
+    const queue = screen.getByLabelText("Claims Queue");
+    fireEvent.click(within(queue).getByRole("button", { name: "CLM-1003" }));
     await waitFor(() => {
       expect(screen.getByText(/Fractured wrist in hospital/)).toBeTruthy();
     });

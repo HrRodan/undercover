@@ -42,6 +42,7 @@ export interface ClaimsQueueProps {
   onSelectClaim: (claimId: string) => void;
   onToggleChecked: (claimId: string) => void;
   onSetCheckedIds: (claimIds: string[]) => void;
+  onStartDispatch: (concurrency: number) => void;
   onRunSelected: (claimIds: string[]) => void;
   onRunBatch: (limit: number) => void;
   onStopAll: () => void;
@@ -150,19 +151,25 @@ function QueueTable({
 }
 
 function QueueBatchControls({
+  concurrency,
   batchLimit,
   waitingCount,
   runningCount,
   isDispatching,
+  onChangeConcurrency,
+  onStartDispatch,
   onChangeBatchLimit,
   onRunBatch,
   onStopAll,
   onResetAll,
 }: Readonly<{
+  concurrency: number;
   batchLimit: number;
   waitingCount: number;
   runningCount: number;
   isDispatching: boolean;
+  onChangeConcurrency: (n: number) => void;
+  onStartDispatch: (n: number) => void;
   onChangeBatchLimit: (limit: number) => void;
   onRunBatch: (limit: number) => void;
   onStopAll: () => void;
@@ -170,6 +177,35 @@ function QueueBatchControls({
 }>) {
   return (
     <div className="topbar-controls">
+      <label htmlFor="dispatch-concurrency-input" className="brand-subtitle">
+        N:
+      </label>
+      <input
+        id="dispatch-concurrency-input"
+        type="number"
+        min={1}
+        max={25}
+        className="concurrency-input mono-num"
+        aria-label="Dispatch concurrency"
+        value={concurrency}
+        disabled={isDispatching}
+        onChange={(e) => {
+          const parsed = Number(e.target.value);
+          if (!Number.isNaN(parsed)) {
+            onChangeConcurrency(Math.max(1, Math.min(25, parsed)));
+          }
+        }}
+      />
+      <button
+        type="button"
+        className="btn-primary"
+        disabled={isDispatching}
+        onClick={() => {
+          onStartDispatch(concurrency);
+        }}
+      >
+        Start Dispatch (N={String(concurrency)})
+      </button>
       <select
         id="batch-limit-select"
         className="handler-select"
@@ -187,7 +223,7 @@ function QueueBatchControls({
       </select>
       <button
         type="button"
-        className="btn-primary"
+        className="btn-secondary"
         disabled={isDispatching || waitingCount === 0}
         onClick={() => {
           onRunBatch(batchLimit);
@@ -224,6 +260,7 @@ export function ClaimsQueue({
   onSelectClaim,
   onToggleChecked,
   onSetCheckedIds,
+  onStartDispatch,
   onRunSelected,
   onRunBatch,
   onStopAll,
@@ -234,6 +271,7 @@ export function ClaimsQueue({
   const [tierFilter, setTierFilter] = useState<TierFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [batchLimit, setBatchLimit] = useState<number>(25);
+  const [concurrency, setConcurrency] = useState<number>(3);
 
   const query = searchQuery.trim().toLowerCase();
   const filteredClaims = claims.filter((c) => {
@@ -281,10 +319,13 @@ export function ClaimsQueue({
           </p>
         </div>
         <QueueBatchControls
+          concurrency={concurrency}
           batchLimit={batchLimit}
           waitingCount={waitingCount}
           runningCount={runningCount}
           isDispatching={isDispatching}
+          onChangeConcurrency={setConcurrency}
+          onStartDispatch={onStartDispatch}
           onChangeBatchLimit={setBatchLimit}
           onRunBatch={onRunBatch}
           onStopAll={onStopAll}

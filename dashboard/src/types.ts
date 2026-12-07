@@ -73,6 +73,87 @@ export interface HandlerInboxItem {
   resolved_at: string | null;
 }
 
+export type EvalDatasetName = "eval" | "held_out" | "harder" | "even_harder";
+
+export interface ClaimTrackingSummary {
+  last_run_id: string | null;
+  model_name: string | null;
+  reasoning_effort: string | null;
+  model_calls_count: number;
+  tool_calls_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+  total_cost_usd: number;
+  avg_call_cost_usd: number;
+  max_call_cost_usd: number;
+  work_duration_seconds: number;
+  avg_call_duration_seconds: number;
+  max_call_duration_seconds: number;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface ClaimModelCallDetail {
+  id: number;
+  claim_id: string;
+  run_id: string | null;
+  attempt_number: number;
+  node_name: string;
+  phase: string;
+  model_name: string;
+  reasoning_effort: string;
+  input_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  duration_seconds: number;
+  created_at: string;
+}
+
+export interface TierMetricsBreakdown {
+  tier: string;
+  claim_count: number;
+  tracked_claims: number;
+  total_cost_usd: number;
+  avg_cost_usd: number;
+  max_cost_usd: number;
+  total_tokens: number;
+  avg_tokens: number;
+  total_work_seconds: number;
+  avg_work_seconds: number;
+  max_work_seconds: number;
+}
+
+export interface AggregateMetricsSummary {
+  total_claims: number;
+  tracked_claims: number;
+  total_model_calls: number;
+  avg_model_calls: number;
+  max_model_calls: number;
+  total_tool_calls: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_reasoning_tokens: number;
+  total_cached_tokens: number;
+  total_tokens: number;
+  avg_tokens_per_claim: number;
+  max_tokens_per_claim: number;
+  total_cost_usd: number;
+  avg_cost_usd: number;
+  min_cost_usd: number;
+  max_cost_usd: number;
+  total_work_seconds: number;
+  avg_work_seconds: number;
+  min_work_seconds: number;
+  max_work_seconds: number;
+  by_tier: TierMetricsBreakdown[];
+}
+
 export interface ClaimSummary {
   claim_id: string;
   tier: ClaimTier;
@@ -98,6 +179,9 @@ export interface ClaimSummary {
   attempts: number;
   sections_read: string[];
   updated_at: string | null;
+  is_eval_copy: boolean;
+  eval_run_id: string | null;
+  tracking: ClaimTrackingSummary;
 }
 
 export interface ClaimDetail extends ClaimSummary {
@@ -108,6 +192,7 @@ export interface ClaimDetail extends ClaimSummary {
   notes: ClaimNote[];
   pending_inbox_item: HandlerInboxItem | null;
   payment: PaymentDetail | null;
+  model_calls: ClaimModelCallDetail[];
 }
 
 export interface PlanDetails {
@@ -211,6 +296,106 @@ export interface AgentStatusResponse {
   queued_claims: number;
   max_concurrency: number;
   active_claims: string[];
+  active_run_id?: string | null;
+  active_run_kind?: string | null;
+}
+
+export interface StartRunAcceptedResponse {
+  status: string;
+  run_id: string;
+  kind: string;
+  concurrency: number;
+  message: string;
+}
+
+export interface PendingSignOffItem {
+  claim_id: string;
+  payout: number;
+  summary: string;
+}
+
+export interface DispatchSummary {
+  approved_count: number;
+  declined_count: number;
+  referred_count: number;
+  pending_sign_offs: PendingSignOffItem[];
+  left_for_handler_claims: string[];
+  in_progress_claims: string[];
+}
+
+export interface RunClaimDetail {
+  claim_id: string;
+  source_claim_id: string | null;
+  status: string;
+  decision: ClaimDecision | null;
+  payout: number | null;
+  reason: string | null;
+  attempts: number;
+  model_calls_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  work_duration_seconds: number;
+  started_at: string | null;
+  finished_at: string | null;
+  handler_decision: ClaimDecision | null;
+  handler_payout: number | null;
+  handler_reason: string | null;
+  decision_match: boolean | null;
+  is_right: boolean | null;
+  mistake_cost: number | null;
+  mistake_type: string | null;
+}
+
+export interface AgentRunSummary {
+  run_id: string;
+  kind: string;
+  status: string;
+  dataset: string | null;
+  tiny_only: boolean;
+  concurrency: number;
+  model_name: string;
+  reasoning_effort: string;
+  claim_count: number;
+  completed_count: number;
+  approved_count: number;
+  declined_count: number;
+  referred_count: number;
+  waiting_sign_off_count: number;
+  left_for_handler_count: number;
+  in_progress_count: number;
+  total_model_calls: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_reasoning_tokens: number;
+  total_cached_tokens: number;
+  total_tokens: number;
+  total_cost_usd: number;
+  avg_cost_per_claim_usd: number;
+  min_cost_per_claim_usd: number;
+  max_cost_per_claim_usd: number;
+  wall_duration_seconds: number;
+  sum_claim_duration_seconds: number;
+  avg_claim_duration_seconds: number;
+  min_claim_duration_seconds: number;
+  max_claim_duration_seconds: number;
+  decision_accuracy: number | null;
+  accuracy: number | null;
+  cost_of_mistakes: number | null;
+  straight_through_rate: number | null;
+  cohens_kappa: number | null;
+  precision_approve: number | null;
+  recall_approve: number | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface AgentRunDetail extends AgentRunSummary {
+  claims: RunClaimDetail[];
+  summary: DispatchSummary;
 }
 
 export interface RunAcceptedResponse {

@@ -9,6 +9,7 @@ import type {
   PolicyDetail,
 } from "../types";
 import { AgentSteps } from "./AgentSteps";
+import { ClaimTelemetry } from "./ClaimTelemetry";
 import {
   CategoryBadge,
   ClaimStatusBadge,
@@ -28,6 +29,7 @@ export interface ClaimDetailProps {
   onRunAgent: (claimId: string) => void;
   onResetClaim: (claimId: string) => void;
   onRespondInbox: (itemId: number, action: InboxAction, note: string) => void;
+  onBackToScoreboard?: () => void;
 }
 
 function InlineInboxActionBanner({
@@ -323,6 +325,7 @@ export function ClaimDetail({
   onRunAgent,
   onResetClaim,
   onRespondInbox,
+  onBackToScoreboard,
 }: Readonly<ClaimDetailProps>) {
   if (!claim) {
     return (
@@ -334,6 +337,7 @@ export function ClaimDetail({
     );
   }
 
+  const isEvalCopy = claim.is_eval_copy;
   const isBusy = isDispatching || claim.status === "in_progress";
   const hasRunBefore =
     claim.decision !== null ||
@@ -360,33 +364,53 @@ export function ClaimDetail({
           </p>
         </div>
         <div className="topbar-controls">
-          <ClaimTierBadge tier={claim.tier} />
-          <ClaimStatusBadge status={claim.status} />
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={isBusy}
-            onClick={() => {
-              onResetClaim(claim.claim_id);
-            }}
-          >
-            Reset Claim
-          </button>
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={isBusy}
-            onClick={() => {
-              onRunAgent(claim.claim_id);
-            }}
-          >
-            {runButtonLabel}
-          </button>
+          {isEvalCopy ? (
+            <>
+              <SemanticBadge
+                label="Evaluation Copy (Read-Only)"
+                variant="indigo"
+              />
+              {onBackToScoreboard ? (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={onBackToScoreboard}
+                >
+                  Back to Scoreboard
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <ClaimTierBadge tier={claim.tier} />
+              <ClaimStatusBadge status={claim.status} />
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={isBusy}
+                onClick={() => {
+                  onResetClaim(claim.claim_id);
+                }}
+              >
+                Reset Claim
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={isBusy}
+                onClick={() => {
+                  onRunAgent(claim.claim_id);
+                }}
+              >
+                {runButtonLabel}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
       <div className="detail-stack">
-        {claim.pending_inbox_item ? (
+        {!isEvalCopy && claim.pending_inbox_item ? (
           <InlineInboxActionBanner
             item={claim.pending_inbox_item}
             activeHandler={activeHandler}
@@ -395,6 +419,7 @@ export function ClaimDetail({
         ) : null}
 
         <DecisionSection claim={claim} />
+        <ClaimTelemetry claim={claim} />
         <HandlerNotesSection claim={claim} />
         <AgentSteps steps={claim.steps} status={claim.status} />
 

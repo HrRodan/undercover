@@ -1,3 +1,11 @@
+import {
+  EMPTY_TRACKING,
+  MOCK_DISPATCH_RUN,
+  MOCK_EVAL_DETAIL,
+  MOCK_EVAL_SUMMARY,
+  MOCK_METRICS_SUMMARY,
+  TRACKED_SAMPLE,
+} from "./swarmFixtures";
 import type {
   AgentStatusResponse,
   ClaimDetail,
@@ -8,6 +16,15 @@ import type {
   PaymentDetail,
   PolicyDetail,
 } from "./types";
+
+export {
+  EMPTY_TRACKING,
+  MOCK_DISPATCH_RUN,
+  MOCK_EVAL_DETAIL,
+  MOCK_EVAL_SUMMARY,
+  MOCK_METRICS_SUMMARY,
+  TRACKED_SAMPLE,
+};
 
 export const MOCK_HANDLERS: HandlerDetail[] = [
   {
@@ -86,6 +103,9 @@ export const MOCK_CLAIMS: ClaimSummary[] = [
     attempts: 0,
     sections_read: [],
     updated_at: null,
+    is_eval_copy: false,
+    eval_run_id: null,
+    tracking: EMPTY_TRACKING,
   },
   {
     claim_id: "CLM-1003",
@@ -112,6 +132,9 @@ export const MOCK_CLAIMS: ClaimSummary[] = [
     attempts: 0,
     sections_read: [],
     updated_at: "2026-12-03T20:00:00Z",
+    is_eval_copy: false,
+    eval_run_id: null,
+    tracking: TRACKED_SAMPLE,
   },
   {
     claim_id: "CLM-1201",
@@ -138,6 +161,9 @@ export const MOCK_CLAIMS: ClaimSummary[] = [
     attempts: 0,
     sections_read: [],
     updated_at: "2026-12-03T20:05:00Z",
+    is_eval_copy: false,
+    eval_run_id: null,
+    tracking: EMPTY_TRACKING,
   },
 ];
 
@@ -238,5 +264,28 @@ export function makeDetail(summary: ClaimSummary): ClaimDetail {
     notes: [],
     pending_inbox_item: pendingInbox,
     payment: null,
+    model_calls:
+      summary.tracking.model_calls_count > 0
+        ? [
+            {
+              id: 1,
+              claim_id: summary.claim_id,
+              run_id: summary.tracking.last_run_id,
+              attempt_number: 1,
+              node_name: "agent",
+              phase: "run",
+              model_name: "openai/gpt-6-luna",
+              reasoning_effort: "low",
+              input_tokens: 900,
+              output_tokens: 200,
+              reasoning_tokens: 60,
+              cached_tokens: 400,
+              total_tokens: 1100,
+              cost_usd: 0.003,
+              duration_seconds: 2.8,
+              created_at: "2026-12-07T20:00:02Z",
+            },
+          ]
+        : [],
   };
 }

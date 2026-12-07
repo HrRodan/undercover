@@ -1,20 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import {
-  fetchAgentStatus,
-  fetchClaimDetail,
-  fetchClaims,
-  fetchClaimsManual,
-  fetchCustomerDetail,
-  fetchHandlers,
-  fetchInboxItems,
-  fetchInstructions,
-  fetchPayments,
-  fetchPolicyDetail,
-  fetchPolicyWording,
   resetAllClaims,
   resetSelectedClaims,
   resetSingleClaim,
   respondToInboxItem,
+  startDispatch,
+  startEvaluation,
   stopAllClaims,
   triggerAllClaims,
   triggerClaimAgent,
@@ -22,80 +13,22 @@ import {
 } from "./api";
 import { ClaimDetail } from "./components/ClaimDetail";
 import { ClaimsQueue } from "./components/ClaimsQueue";
+import { DispatchPanel } from "./components/DispatchPanel";
 import { HandlerInbox } from "./components/HandlerInbox";
 import { InstructionsView } from "./components/InstructionsView";
 import { OverviewMetrics } from "./components/OverviewMetrics";
 import { PayoutsView } from "./components/PayoutsView";
+import { ScoreboardView } from "./components/ScoreboardView";
 import { type ActiveTab, Topbar } from "./components/Topbar";
 import type {
   AgentStatusResponse,
-  ClaimDetail as ClaimDetailModel,
-  ClaimsManualResponse,
-  ClaimSummary,
-  CustomerDetail,
+  EvalDatasetName,
   HandlerDetail,
-  HandlerInboxItem,
   InboxAction,
-  InstructionsResponse,
-  PaymentDetail,
-  PolicyDetail,
-  PolicyWordingResponse,
 } from "./types";
+import { storeHandlerId, useDashboardData } from "./useDashboardData";
 
-const HANDLER_STORAGE_KEY = "undercover.activeHandlerId";
-
-const DEFAULT_AGENT_STATUS: AgentStatusResponse = {
-  status: "offline",
-  active_workers: 0,
-  queued_claims: 0,
-  max_concurrency: 25,
-  active_claims: [],
-};
-
-function readStoredHandlerId(): string {
-  try {
-    return window.localStorage.getItem(HANDLER_STORAGE_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function storeHandlerId(handlerId: string): void {
-  try {
-    window.localStorage.setItem(HANDLER_STORAGE_KEY, handlerId);
-  } catch {
-    // Ignore storage quota or private-mode restrictions.
-  }
-}
-
-async function fetchInitialDashboardBundle() {
-  const [
-    claimsData,
-    handlersData,
-    instructionsData,
-    wordingDoc,
-    inboxData,
-    paymentsData,
-    statusData,
-  ] = await Promise.all([
-    fetchClaims(),
-    fetchHandlers(),
-    fetchInstructions(),
-    fetchPolicyWording(),
-    fetchInboxItems().catch(() => [] as HandlerInboxItem[]),
-    fetchPayments().catch(() => [] as PaymentDetail[]),
-    fetchAgentStatus().catch(() => DEFAULT_AGENT_STATUS),
-  ]);
-  return {
-    claimsData,
-    handlersData,
-    instructionsData,
-    wordingDoc,
-    inboxData,
-    paymentsData,
-    statusData,
-  };
-}
+type DashboardData = ReturnType<typeof useDashboardData>;
 
 function countActiveWork(status: AgentStatusResponse): number {
   return Math.max(
@@ -104,208 +37,121 @@ function countActiveWork(status: AgentStatusResponse): number {
   );
 }
 
-function useDashboardData() {
-  const [claims, setClaims] = useState<ClaimSummary[]>([]);
-  const [inboxItems, setInboxItems] = useState<HandlerInboxItem[]>([]);
-  const [payments, setPayments] = useState<PaymentDetail[]>([]);
-  const [agentStatus, setAgentStatus] =
-    useState<AgentStatusResponse>(DEFAULT_AGENT_STATUS);
-  const [selectedClaimId, setSelectedClaimId] = useState<string | null>(null);
-  const [claimDetail, setClaimDetail] = useState<ClaimDetailModel | null>(null);
-  const [policyDetail, setPolicyDetail] = useState<PolicyDetail | null>(null);
-  const [customer, setCustomer] = useState<CustomerDetail | null>(null);
-  const [handlers, setHandlers] = useState<HandlerDetail[]>([]);
-  const [activeHandlerId, setActiveHandlerId] =
-    useState<string>(readStoredHandlerId);
-  const [instructions, setInstructions] = useState<InstructionsResponse>({
-    instructions: "",
-    claim_instructions: "",
-  });
-  const [wording, setWording] = useState<PolicyWordingResponse | null>(null);
-  const [manual, setManual] = useState<ClaimsManualResponse | null>(null);
-  const [isDispatching, setIsDispatching] = useState(false);
-  const [isPollBoosted, setIsPollBoosted] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const selectedClaimIdRef = useRef<string | null>(null);
-  const refreshInFlightRef = useRef(false);
-  const boostTimerRef = useRef<number | null>(null);
+function resolveErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message;
+  }
+  return fallback;
+}
 
-  const boostPolling = useCallback(() => {
-    setIsPollBoosted(true);
-    if (boostTimerRef.current !== null) {
-      window.clearTimeout(boostTimerRef.current);
-    }
-    boostTimerRef.current = window.setTimeout(() => {
-      setIsPollBoosted(false);
-      boostTimerRef.current = null;
-    }, 5000);
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (boostTimerRef.current !== null) {
-        window.clearTimeout(boostTimerRef.current);
-      }
-    },
-    [],
-  );
-
-  const loadSelectedClaimBundle = useCallback(async (claimId: string) => {
-    selectedClaimIdRef.current = claimId;
-    try {
-      const detail = await fetchClaimDetail(claimId);
-      if (selectedClaimIdRef.current !== claimId) return;
-      setClaimDetail(detail);
-      const [policy, cust] = await Promise.all([
-        fetchPolicyDetail(detail.policy_id),
-        fetchCustomerDetail(detail.customer_id),
-      ]);
-      if (selectedClaimIdRef.current !== claimId) return;
-      setPolicyDetail(policy);
-      setCustomer(cust);
-    } catch {
-      if (selectedClaimIdRef.current === claimId) {
-        setErrorMessage(`Unable to load claim ${claimId}`);
-      }
-    }
-  }, []);
-
-  const selectClaim = useCallback(
-    (claimId: string) => {
-      selectedClaimIdRef.current = claimId;
-      setSelectedClaimId(claimId);
-      void loadSelectedClaimBundle(claimId);
-    },
-    [loadSelectedClaimBundle],
-  );
-
-  const refreshLiveData = useCallback(
-    async (focusClaimId?: string | null, force = false) => {
-      if (refreshInFlightRef.current && !force) return;
-      refreshInFlightRef.current = true;
-      const targetId = focusClaimId ?? selectedClaimIdRef.current;
-      try {
-        const [claimsData, inboxData, paymentsData, statusData, detail] =
-          await Promise.all([
-            fetchClaims().catch(() => null),
-            fetchInboxItems().catch(() => null),
-            fetchPayments().catch(() => null),
-            fetchAgentStatus().catch(() => null),
-            targetId
-              ? fetchClaimDetail(targetId).catch(() => null)
-              : Promise.resolve(null),
-          ]);
-        if (claimsData) setClaims(claimsData);
-        if (inboxData) setInboxItems(inboxData);
-        if (paymentsData) setPayments(paymentsData);
-        if (statusData) setAgentStatus(statusData);
-        if (detail !== null && detail.claim_id === selectedClaimIdRef.current) {
-          setClaimDetail(detail);
-        }
-      } finally {
-        refreshInFlightRef.current = false;
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    const initialStoredHandler = readStoredHandlerId();
-    let cancelled = false;
-    let retryTimer: number | null = null;
-
-    const boot = (): void => {
-      void fetchInitialDashboardBundle()
-        .then(async (bundle) => {
-          if (cancelled) return;
-          setErrorMessage(null);
-          setClaims(bundle.claimsData);
-          setHandlers(bundle.handlersData);
-          setInstructions(bundle.instructionsData);
-          setWording(bundle.wordingDoc);
-          setInboxItems(bundle.inboxData);
-          setPayments(bundle.paymentsData);
-          setAgentStatus(bundle.statusData);
-          void fetchClaimsManual()
-            .then(setManual)
-            .catch(() => null);
-
-          if (bundle.handlersData.length > 0) {
-            const validStored = bundle.handlersData.some(
-              (h) => h.handler_id === initialStoredHandler,
+function WorkspaceView({
+  data,
+  checkedIds,
+  activeHandler,
+  onSetCheckedIds,
+  onRunDispatch,
+  onRespondInbox,
+  onInspectClaim,
+  onBackToScoreboard,
+}: Readonly<{
+  data: DashboardData;
+  checkedIds: string[];
+  activeHandler: HandlerDetail | null;
+  onSetCheckedIds: (updater: string[] | ((prev: string[]) => string[])) => void;
+  onRunDispatch: (
+    task: () => Promise<unknown>,
+    errorLabel: string,
+    focusId?: string,
+  ) => void;
+  onRespondInbox: (itemId: number, action: InboxAction, note: string) => void;
+  onInspectClaim: (claimId: string) => void;
+  onBackToScoreboard: () => void;
+}>) {
+  return (
+    <div className="detail-stack">
+      <DispatchPanel
+        dispatchRun={data.latestDispatch}
+        onInspectClaim={onInspectClaim}
+      />
+      <div className="workspace">
+        <ClaimsQueue
+          claims={data.claims}
+          selectedClaimId={data.selectedClaimId}
+          checkedIds={checkedIds}
+          activeWorkers={countActiveWork(data.agentStatus)}
+          isDispatching={data.isDispatching}
+          onSelectClaim={data.selectClaim}
+          onToggleChecked={(claimId) => {
+            onSetCheckedIds((prev) =>
+              prev.includes(claimId)
+                ? prev.filter((id) => id !== claimId)
+                : [...prev, claimId],
             );
-            if (!validStored) {
-              const fallback = bundle.handlersData[0].handler_id;
-              setActiveHandlerId(fallback);
-              storeHandlerId(fallback);
-            }
-          }
-          if (bundle.claimsData.length > 0) {
-            const firstId = bundle.claimsData[0].claim_id;
-            selectedClaimIdRef.current = firstId;
-            setSelectedClaimId(firstId);
-            await loadSelectedClaimBundle(firstId);
-          }
-        })
-        .catch(() => {
-          if (cancelled) return;
-          setErrorMessage("Connecting to backend...");
-          retryTimer = window.setTimeout(boot, 1500);
-        });
-    };
-
-    boot();
-    return () => {
-      cancelled = true;
-      if (retryTimer !== null) {
-        window.clearTimeout(retryTimer);
-      }
-    };
-  }, [loadSelectedClaimBundle]);
-
-  const hasLiveWork =
-    isDispatching ||
-    isPollBoosted ||
-    agentStatus.active_workers > 0 ||
-    agentStatus.queued_claims > 0 ||
-    claims.some((c) => c.status === "in_progress");
-
-  useEffect(() => {
-    const intervalMs = hasLiveWork ? 1000 : 3500;
-    const timer = window.setInterval(() => {
-      if (!hasLiveWork && document.hidden) return;
-      void refreshLiveData().catch(() => null);
-    }, intervalMs);
-
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [hasLiveWork, refreshLiveData]);
-
-  return {
-    claims,
-    inboxItems,
-    payments,
-    agentStatus,
-    selectedClaimId,
-    selectClaim,
-    claimDetail,
-    setClaimDetail,
-    policyDetail,
-    customer,
-    handlers,
-    activeHandlerId,
-    setActiveHandlerId,
-    instructions,
-    wording,
-    manual,
-    isDispatching,
-    setIsDispatching,
-    errorMessage,
-    setErrorMessage,
-    boostPolling,
-    refreshLiveData,
-  };
+          }}
+          onSetCheckedIds={onSetCheckedIds}
+          onStartDispatch={(concurrency) => {
+            onRunDispatch(
+              () => startDispatch(concurrency),
+              "Failed to start swarm dispatch",
+            );
+          }}
+          onRunSelected={(ids) => {
+            onSetCheckedIds([]);
+            onRunDispatch(
+              () => triggerSelectedClaims(ids),
+              "Failed to dispatch selected claims",
+            );
+          }}
+          onRunBatch={(limit) => {
+            onRunDispatch(
+              () => triggerAllClaims(limit),
+              "Failed to dispatch waiting claims batch",
+            );
+          }}
+          onStopAll={() => {
+            onRunDispatch(
+              () => stopAllClaims(),
+              "Failed to stop running claim agents",
+            );
+          }}
+          onResetSelected={(ids) => {
+            onSetCheckedIds([]);
+            onRunDispatch(
+              () => resetSelectedClaims(ids),
+              "Failed to reset selected claims",
+            );
+          }}
+          onResetAll={() => {
+            onSetCheckedIds([]);
+            onRunDispatch(() => resetAllClaims(), "Failed to reset all claims");
+          }}
+        />
+        <ClaimDetail
+          claim={data.claimDetail}
+          policy={data.policyDetail}
+          customer={data.customer}
+          activeHandler={activeHandler}
+          isDispatching={data.isDispatching}
+          onRunAgent={(claimId) => {
+            onRunDispatch(
+              () => triggerClaimAgent(claimId),
+              `Failed to start agent on ${claimId}`,
+              claimId,
+            );
+          }}
+          onResetClaim={(claimId) => {
+            onRunDispatch(
+              () => resetSingleClaim(claimId),
+              `Failed to reset ${claimId}`,
+              claimId,
+            );
+          }}
+          onRespondInbox={onRespondInbox}
+          onBackToScoreboard={onBackToScoreboard}
+        />
+      </div>
+    </div>
+  );
 }
 
 export function App() {
@@ -344,8 +190,8 @@ export function App() {
       .then(async () => {
         await data.refreshLiveData(focusId, true);
       })
-      .catch(() => {
-        data.setErrorMessage(errorLabel);
+      .catch((err: unknown) => {
+        data.setErrorMessage(resolveErrorMessage(err, errorLabel));
       })
       .finally(() => {
         data.setIsDispatching(false);
@@ -367,14 +213,29 @@ export function App() {
         }
         await data.refreshLiveData(res.claim.claim_id, true);
       })
-      .catch(() => {
-        data.setErrorMessage("Failed to submit handler inbox response");
+      .catch((err: unknown) => {
+        data.setErrorMessage(
+          resolveErrorMessage(err, "Failed to submit handler inbox response"),
+        );
       });
   };
 
   const inspectClaim = (claimId: string) => {
     data.selectClaim(claimId);
     setActiveTab("workspace");
+  };
+
+  const handleStartEvaluation = (
+    dataset: EvalDatasetName,
+    tinyOnly: boolean,
+    concurrency: number,
+  ) => {
+    runDispatch(async () => {
+      const accepted = await startEvaluation(dataset, tinyOnly, concurrency);
+      if (accepted.run_id) {
+        await data.selectEvaluation(accepted.run_id);
+      }
+    }, "Failed to start evaluation");
   };
 
   return (
@@ -384,6 +245,7 @@ export function App() {
         theme={theme}
         pendingInboxCount={pendingInboxCount}
         paymentsCount={data.payments.length}
+        evaluationsCount={data.evaluations.length}
         handlers={data.handlers}
         activeHandlerId={activeHandler ? activeHandler.handler_id : ""}
         onSelectTab={setActiveTab}
@@ -409,6 +271,7 @@ export function App() {
         inboxItems={data.inboxItems}
         payments={data.payments}
         agentStatus={data.agentStatus}
+        metricsSummary={data.metricsSummary}
         onOpenInbox={() => {
           setActiveTab("inbox");
         }}
@@ -419,79 +282,18 @@ export function App() {
 
       <main>
         {activeTab === "workspace" ? (
-          <div className="workspace">
-            <ClaimsQueue
-              claims={data.claims}
-              selectedClaimId={data.selectedClaimId}
-              checkedIds={checkedIds}
-              activeWorkers={countActiveWork(data.agentStatus)}
-              isDispatching={data.isDispatching}
-              onSelectClaim={data.selectClaim}
-              onToggleChecked={(claimId) => {
-                setCheckedIds((prev) =>
-                  prev.includes(claimId)
-                    ? prev.filter((id) => id !== claimId)
-                    : [...prev, claimId],
-                );
-              }}
-              onSetCheckedIds={setCheckedIds}
-              onRunSelected={(ids) => {
-                setCheckedIds([]);
-                runDispatch(
-                  () => triggerSelectedClaims(ids),
-                  "Failed to dispatch selected claims",
-                );
-              }}
-              onRunBatch={(limit) => {
-                runDispatch(
-                  () => triggerAllClaims(limit),
-                  "Failed to dispatch waiting claims batch",
-                );
-              }}
-              onStopAll={() => {
-                runDispatch(
-                  () => stopAllClaims(),
-                  "Failed to stop running claim agents",
-                );
-              }}
-              onResetSelected={(ids) => {
-                setCheckedIds([]);
-                runDispatch(
-                  () => resetSelectedClaims(ids),
-                  "Failed to reset selected claims",
-                );
-              }}
-              onResetAll={() => {
-                setCheckedIds([]);
-                runDispatch(
-                  () => resetAllClaims(),
-                  "Failed to reset all claims",
-                );
-              }}
-            />
-            <ClaimDetail
-              claim={data.claimDetail}
-              policy={data.policyDetail}
-              customer={data.customer}
-              activeHandler={activeHandler}
-              isDispatching={data.isDispatching}
-              onRunAgent={(claimId) => {
-                runDispatch(
-                  () => triggerClaimAgent(claimId),
-                  `Failed to start agent on ${claimId}`,
-                  claimId,
-                );
-              }}
-              onResetClaim={(claimId) => {
-                runDispatch(
-                  () => resetSingleClaim(claimId),
-                  `Failed to reset ${claimId}`,
-                  claimId,
-                );
-              }}
-              onRespondInbox={handleRespondInbox}
-            />
-          </div>
+          <WorkspaceView
+            data={data}
+            checkedIds={checkedIds}
+            activeHandler={activeHandler}
+            onSetCheckedIds={setCheckedIds}
+            onRunDispatch={runDispatch}
+            onRespondInbox={handleRespondInbox}
+            onInspectClaim={inspectClaim}
+            onBackToScoreboard={() => {
+              setActiveTab("scoreboard");
+            }}
+          />
         ) : null}
 
         {activeTab === "inbox" ? (
@@ -506,6 +308,19 @@ export function App() {
 
         {activeTab === "payouts" ? (
           <PayoutsView payments={data.payments} onInspectClaim={inspectClaim} />
+        ) : null}
+
+        {activeTab === "scoreboard" ? (
+          <ScoreboardView
+            evaluations={data.evaluations}
+            selectedEvaluation={data.selectedEvaluation}
+            isDispatching={data.isDispatching}
+            onSelectEvaluation={(runId) => {
+              void data.selectEvaluation(runId);
+            }}
+            onStartEvaluation={handleStartEvaluation}
+            onInspectEvalClaim={inspectClaim}
+          />
         ) : null}
 
         {activeTab === "instructions" ? (

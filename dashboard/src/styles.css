@@ -984,3 +984,81 @@ button:disabled {
   font-style: italic;
   color: var(--ink-secondary);
 }
+
+.concurrency-input {
+  width: 64px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  text-align: right;
+}
+
+.dispatch-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dispatch-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.dispatch-span-full {
+  grid-column: 1 / -1;
+}
+
+.dispatch-claims-wrap,
+.telemetry-calls-wrap {
+  max-height: 240px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--amber-border);
+  background: var(--amber-tint);
+  color: var(--amber-text);
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.chip-btn.chip-rose {
+  border-color: var(--rose-border);
+  background: var(--rose-tint);
+  color: var(--rose-text);
+}
+
+.eval-launcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.eval-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.eval-start-btn {
+  height: 34px;
+}
+
+.eval-miss-row {
+  background-color: var(--rose-tint);
+}

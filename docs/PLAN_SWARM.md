@@ -200,12 +200,12 @@ Surfaces all per-claim and aggregated tracking parameters across the dashboard, 
 Modularizing `DispatchPanel.tsx` and `ScoreboardView.tsx` keeps every file under the 500-line / 200-line-per-function / complexity `<= 15` ESLint thresholds. Right-aligned `Geist Mono` tabular numerals keep cost, token, and timing metrics crisp and scannable without layout shift during live 1-second polling. Rendering evaluation copies directly inside `ClaimDetail` in read-only mode lets handlers inspect the full story, documents, steps, and telemetry of any missed evaluation claim with one click while guaranteeing no sign-off controls ever appear.
 
 #### Success Criteria
-- [ ] Component tests (`vitest`) verify:
+- [x] Component tests (`vitest`) verify:
   - Overview strip displays aggregated LLM cost, tokens, and avg/max claim work time.
   - Queue lets a handler select `N` (`1..25`, default `3`), click `Start Dispatch`, displays error feedback on `409` (run active) or `503` (service offline), and renders the live/finished `DispatchPanel` summary and cost/time totals.
   - Claim Detail displays the per-claim **Execution & Cost Telemetry** section (total/avg/max cost, tokens, active work time, model calls) and hides sign-off/run controls when `is_eval_copy` is `true`.
   - Scoreboard tab starts an evaluation with dataset, tiny/full, and `N`, lists evaluations newest-first with all required measures, expands to highlight misses beside handler decisions, and navigates to the read-only Claim Detail page when a copy is clicked.
-- [ ] `npm run check:ts` passes (`prettier --check`, `eslint`, `tsc`, `vitest --coverage >= 80%`).
+- [x] `npm run check:ts` passes (`prettier --check`, `eslint`, `tsc`, `vitest --coverage >= 80%`).
 
 ---
 

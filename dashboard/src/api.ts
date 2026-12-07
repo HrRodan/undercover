@@ -1,11 +1,15 @@
 import type {
+  AgentRunDetail,
+  AgentRunSummary,
   AgentStatusResponse,
+  AggregateMetricsSummary,
   BulkResetResponse,
   ClaimDetail,
   ClaimResetResponse,
   ClaimsManualResponse,
   ClaimSummary,
   CustomerDetail,
+  EvalDatasetName,
   HandlerDetail,
   HandlerInboxItem,
   InboxAction,
@@ -15,6 +19,7 @@ import type {
   PolicyDetail,
   PolicyWordingResponse,
   RunAcceptedResponse,
+  StartRunAcceptedResponse,
   StopAllResponse,
 } from "./types";
 
@@ -23,8 +28,32 @@ const USD_FORMATTER = new Intl.NumberFormat("en-US", {
   currency: "USD",
 });
 
+const INT_FORMATTER = new Intl.NumberFormat("en-US");
+
 export function formatUsd(amount: number): string {
   return USD_FORMATTER.format(amount);
+}
+
+export function formatCostUsd(amount: number): string {
+  if (amount <= 0) return "$0.0000";
+  return `$${amount.toFixed(4)}`;
+}
+
+export function formatDuration(seconds: number): string {
+  if (seconds <= 0) return "0.0s";
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = seconds - mins * 60;
+  return `${String(mins)}m ${rem.toFixed(1)}s`;
+}
+
+export function formatPercent(ratio: number | null): string {
+  if (ratio === null) return "—";
+  return `${(ratio * 100).toFixed(1)}%`;
+}
+
+export function formatInt(value: number): string {
+  return INT_FORMATTER.format(Math.round(value));
 }
 
 export function formatClaimType(claimType: string): string {
@@ -49,7 +78,16 @@ export function formatTimestamp(iso: string | null): string {
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   if (!response.ok) {
-    throw new Error(`HTTP ${String(response.status)} for ${url}`);
+    let detail = `HTTP ${String(response.status)} for ${url}`;
+    try {
+      const parsed = (await response.json()) as { detail?: unknown };
+      if (typeof parsed.detail === "string" && parsed.detail.trim()) {
+        detail = parsed.detail;
+      }
+    } catch {
+      // Keep default HTTP status message when response body is not JSON.
+    }
+    throw new Error(detail);
   }
   return (await response.json()) as T;
 }
@@ -178,4 +216,52 @@ export async function respondToInboxItem(
       }),
     },
   );
+}
+
+export async function fetchMetricsSummary(): Promise<AggregateMetricsSummary> {
+  return requestJson<AggregateMetricsSummary>("/api/metrics/summary");
+}
+
+export async function fetchRuns(): Promise<AgentRunSummary[]> {
+  return requestJson<AgentRunSummary[]>("/api/runs");
+}
+
+export async function fetchRunDetail(runId: string): Promise<AgentRunDetail> {
+  return requestJson<AgentRunDetail>(`/api/runs/${runId}`);
+}
+
+export async function startDispatch(
+  concurrency: number,
+): Promise<StartRunAcceptedResponse> {
+  return requestJson<StartRunAcceptedResponse>("/api/dispatches/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ concurrency }),
+  });
+}
+
+export async function fetchEvaluations(): Promise<AgentRunSummary[]> {
+  return requestJson<AgentRunSummary[]>("/api/evaluations");
+}
+
+export async function fetchEvaluationDetail(
+  runId: string,
+): Promise<AgentRunDetail> {
+  return requestJson<AgentRunDetail>(`/api/evaluations/${runId}`);
+}
+
+export async function startEvaluation(
+  dataset: EvalDatasetName,
+  tinyOnly: boolean,
+  concurrency: number,
+): Promise<StartRunAcceptedResponse> {
+  return requestJson<StartRunAcceptedResponse>("/api/evaluations/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      dataset,
+      tiny_only: tinyOnly,
+      concurrency,
+    }),
+  });
 }

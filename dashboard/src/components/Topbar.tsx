@@ -1,12 +1,14 @@
 import type { HandlerDetail } from "../types";
 
-export type ActiveTab = "workspace" | "inbox" | "payouts" | "instructions";
+export type ActiveTab =
+  "workspace" | "inbox" | "payouts" | "scoreboard" | "instructions";
 
 export interface TopbarProps {
   activeTab: ActiveTab;
   theme: "light" | "dark";
   pendingInboxCount: number;
   paymentsCount: number;
+  evaluationsCount: number;
   handlers: HandlerDetail[];
   activeHandlerId: string;
   onSelectTab: (tab: ActiveTab) => void;
@@ -19,6 +21,7 @@ export function Topbar({
   theme,
   pendingInboxCount,
   paymentsCount,
+  evaluationsCount,
   handlers,
   activeHandlerId,
   onSelectTab,
@@ -64,6 +67,20 @@ export function Topbar({
           }}
         >
           Payouts Ledger ({String(paymentsCount)})
+        </button>
+        <button
+          type="button"
+          className={`nav-tab ${activeTab === "scoreboard" ? "active" : ""}`}
+          onClick={() => {
+            onSelectTab("scoreboard");
+          }}
+        >
+          Scoreboard
+          {evaluationsCount > 0 ? (
+            <span className="tab-pill pill-indigo mono-num">
+              {String(evaluationsCount)}
+            </span>
+          ) : null}
         </button>
         <button
           type="button"

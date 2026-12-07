@@ -1,6 +1,7 @@
-import { formatUsd } from "../api";
+import { formatCostUsd, formatDuration, formatInt, formatUsd } from "../api";
 import type {
   AgentStatusResponse,
+  AggregateMetricsSummary,
   ClaimSummary,
   HandlerInboxItem,
   PaymentDetail,
@@ -12,8 +13,35 @@ export interface OverviewMetricsProps {
   inboxItems: HandlerInboxItem[];
   payments: PaymentDetail[];
   agentStatus: AgentStatusResponse;
+  metricsSummary: AggregateMetricsSummary | null;
   onOpenInbox: () => void;
   onOpenPayouts: () => void;
+}
+
+function TelemetryKpiCard({
+  metricsSummary,
+}: Readonly<{ metricsSummary: AggregateMetricsSummary | null }>) {
+  const totalTokens = metricsSummary
+    ? formatInt(metricsSummary.total_tokens)
+    : "0";
+  const totalCost = formatCostUsd(metricsSummary?.total_cost_usd ?? 0);
+  const avgCost = formatCostUsd(metricsSummary?.avg_cost_usd ?? 0);
+  const maxCost = formatCostUsd(metricsSummary?.max_cost_usd ?? 0);
+  const avgTime = formatDuration(metricsSummary?.avg_work_seconds ?? 0);
+  const maxTime = formatDuration(metricsSummary?.max_work_seconds ?? 0);
+
+  return (
+    <div className="kpi-card" aria-label="Aggregated Agent Telemetry">
+      <div className="kpi-head">
+        <span className="meta-label">Model Cost &amp; Time</span>
+        <span className="mono-num kpi-sub">{totalTokens} tok</span>
+      </div>
+      <div className="kpi-value mono-num">{totalCost}</div>
+      <p className="kpi-caption mono-num">
+        Avg {avgCost} · Max {maxCost} · Avg {avgTime} / Max {maxTime}
+      </p>
+    </div>
+  );
 }
 
 export function OverviewMetrics({
@@ -21,6 +49,7 @@ export function OverviewMetrics({
   inboxItems,
   payments,
   agentStatus,
+  metricsSummary,
   onOpenInbox,
   onOpenPayouts,
 }: Readonly<OverviewMetricsProps>) {
@@ -146,6 +175,8 @@ export function OverviewMetrics({
           <div className="kpi-value mono-num">{formatUsd(totalPaid)}</div>
           <p className="kpi-caption">Single-payout ledger</p>
         </button>
+
+        <TelemetryKpiCard metricsSummary={metricsSummary} />
       </div>
     </section>
   );
