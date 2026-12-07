@@ -141,11 +141,85 @@ def traced_span(spec: TraceSpec) -> Iterator[Any]:
         yield observation
 
 
+def _int_or_zero(value: Any) -> int:
+    """Safely coerce a metadata token field to a non-negative integer."""
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def extract_message_usage(msg: Any) -> dict[str, Any]:
+    """Extract token counts (including cached/reasoning) and OpenRouter cost."""
+    resp_meta = getattr(msg, "response_metadata", None) or {}
+    token_usage = resp_meta.get("token_usage") or resp_meta.get("usage") or {}
+    usage_meta = getattr(msg, "usage_metadata", None) or {}
+
+    cost_usd = 0.0
+    if isinstance(token_usage, dict):
+        cost_usd = float(token_usage.get("cost") or 0.0)
+
+    if isinstance(usage_meta, dict) and usage_meta:
+        input_tokens = _int_or_zero(usage_meta.get("input_tokens"))
+        output_tokens = _int_or_zero(usage_meta.get("output_tokens"))
+        total_tokens = _int_or_zero(usage_meta.get("total_tokens"))
+    elif isinstance(token_usage, dict):
+        input_tokens = _int_or_zero(token_usage.get("prompt_tokens"))
+        output_tokens = _int_or_zero(token_usage.get("completion_tokens"))
+        total_tokens = _int_or_zero(token_usage.get("total_tokens"))
+    else:
+        input_tokens = output_tokens = total_tokens = 0
+
+    if total_tokens == 0 and (input_tokens or output_tokens):
+        total_tokens = input_tokens + output_tokens
+
+    out_details = (
+        usage_meta.get("output_token_details") if isinstance(usage_meta, dict) else None
+    )
+    in_details = (
+        usage_meta.get("input_token_details") if isinstance(usage_meta, dict) else None
+    )
+    comp_details = (
+        token_usage.get("completion_tokens_details")
+        if isinstance(token_usage, dict)
+        else None
+    )
+    prompt_details = (
+        token_usage.get("prompt_tokens_details")
+        if isinstance(token_usage, dict)
+        else None
+    )
+
+    reasoning_tokens = _int_or_zero(
+        out_details.get("reasoning") if isinstance(out_details, dict) else None
+    ) or _int_or_zero(
+        comp_details.get("reasoning_tokens") if isinstance(comp_details, dict) else None
+    )
+    cached_tokens = _int_or_zero(
+        in_details.get("cache_read") if isinstance(in_details, dict) else None
+    ) or _int_or_zero(
+        prompt_details.get("cached_tokens")
+        if isinstance(prompt_details, dict)
+        else None
+    )
+
+    return {
+        "cost_usd": round(max(0.0, cost_usd), 6),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "reasoning_tokens": reasoning_tokens,
+        "cached_tokens": cached_tokens,
+        "total_tokens": total_tokens,
+    }
+
+
 def extract_llm_usage(messages: list[Any]) -> dict[str, Any]:
-    """Extract LLM token usage, call count, and OpenRouter cost from messages."""
+    """Extract aggregate LLM token usage, call count, and OpenRouter cost."""
     llm_cost = 0.0
     input_tokens = 0
     output_tokens = 0
+    reasoning_tokens = 0
+    cached_tokens = 0
     total_tokens = 0
     model_calls = 0
 
@@ -153,25 +227,20 @@ def extract_llm_usage(messages: list[Any]) -> dict[str, Any]:
         if getattr(msg, "type", None) != "ai":
             continue
         model_calls += 1
-        resp_meta = getattr(msg, "response_metadata", None) or {}
-        token_usage = resp_meta.get("token_usage") or {}
-        if isinstance(token_usage, dict):
-            llm_cost += float(token_usage.get("cost") or 0.0)
-
-        usage_meta = getattr(msg, "usage_metadata", None) or {}
-        if isinstance(usage_meta, dict) and usage_meta:
-            input_tokens += int(usage_meta.get("input_tokens") or 0)
-            output_tokens += int(usage_meta.get("output_tokens") or 0)
-            total_tokens += int(usage_meta.get("total_tokens") or 0)
-        elif isinstance(token_usage, dict):
-            input_tokens += int(token_usage.get("prompt_tokens") or 0)
-            output_tokens += int(token_usage.get("completion_tokens") or 0)
-            total_tokens += int(token_usage.get("total_tokens") or 0)
+        item = extract_message_usage(msg)
+        llm_cost += float(item["cost_usd"])
+        input_tokens += int(item["input_tokens"])
+        output_tokens += int(item["output_tokens"])
+        reasoning_tokens += int(item["reasoning_tokens"])
+        cached_tokens += int(item["cached_tokens"])
+        total_tokens += int(item["total_tokens"])
 
     return {
         "llm_cost": round(llm_cost, 6),
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
+        "reasoning_tokens": reasoning_tokens,
+        "cached_tokens": cached_tokens,
         "total_tokens": total_tokens,
         "model_calls": model_calls,
     }

@@ -2,10 +2,13 @@
 
 import os
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+from langchain_core.exceptions import ModelRateLimitError, ModelTimeoutError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
@@ -13,10 +16,15 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 from pydantic import SecretStr
 
-from agent.cancellation import get_cancel_token
+from agent.cancellation import ClaimCancelledError, get_cancel_token
 from agent.checkpointer import get_checkpointer
 from agent.config import get_agent_config
-from agent.graph import ClaimDecision, build_claim_graph, fetch_claim_system_prompt
+from agent.graph import (
+    ClaimDecision,
+    RunTelemetryContext,
+    build_claim_graph,
+    fetch_claim_system_prompt,
+)
 from agent.tools import (
     CLAIM_GRAPH_TOOLS,
     HTTP_CONFLICT,
@@ -68,6 +76,7 @@ class ClaimTraceOptions:
     extra_metadata: dict[str, Any] = field(default_factory=dict)
     is_nested: bool = False
     flush: bool = False
+    run_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -215,6 +224,52 @@ class ClaimRunOptions:
     checkpointer: BaseCheckpointSaver[Any] | None = None
     parent_config: RunnableConfig | None = None
     trace_options: ClaimTraceOptions | None = None
+    run_id: str | None = None
+
+
+def _current_attempt_number(claim_id: str) -> int:
+    """Resolve the active 1-based attempt number from the backend claim record."""
+    snapshot = _fetch_claim_snapshot(claim_id)
+    if snapshot is None:
+        return 1
+    return max(1, int(snapshot.get("attempts") or 0) + 1)
+
+
+def _record_work_segment(
+    claim_id: str,
+    telemetry_ctx: RunTelemetryContext,
+    outcome: str,
+    started_at: str,
+    duration_seconds: float,
+) -> None:
+    """Persist one active agent execution segment excluding human wait time."""
+    finished_at = datetime.now(UTC).isoformat()
+    with suppress(Exception), get_backend_client() as client:
+        client.post(
+            f"/api/claims/{claim_id}/work-segments",
+            json={
+                "run_id": telemetry_ctx.run_id,
+                "attempt_number": telemetry_ctx.attempt_number,
+                "phase": telemetry_ctx.phase,
+                "outcome": outcome,
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "duration_seconds": round(max(0.0, duration_seconds), 3),
+                "model_calls_count": telemetry_ctx.model_calls_count,
+                "tool_calls_count": telemetry_ctx.tool_calls_count,
+                "cost_usd": round(telemetry_ctx.total_cost_usd, 6),
+                "total_tokens": telemetry_ctx.total_tokens,
+            },
+        )
+
+
+def _classify_error_outcome(exc: Exception) -> str:
+    """Map an invocation exception to a work-segment outcome label."""
+    if isinstance(exc, ClaimCancelledError):
+        return "cancelled"
+    if isinstance(exc, (ModelRateLimitError, ModelTimeoutError)):
+        return "rate_limited"
+    return "failed"
 
 
 def _invoke_claim_graph(
@@ -240,8 +295,17 @@ def _invoke_claim_graph(
         if cancel_token is not None:
             cancel_token.register_client(managed_http_client)
         active_llm = model(http_client=managed_http_client)
-    graph = build_claim_graph(active_llm, saver)
+    effective_run_id = opts.run_id if opts.run_id is not None else options.run_id
+    telemetry_ctx = RunTelemetryContext(
+        run_id=effective_run_id,
+        attempt_number=_current_attempt_number(claim_id),
+        phase=phase,
+        model_name=cfg.claim_model_name,
+        reasoning_effort=cfg.claim_reasoning_effort or "none",
+    )
+    graph = build_claim_graph(active_llm, saver, telemetry_ctx=telemetry_ctx)
     trace_spec = _build_trace_spec(claim_id, thread_id, phase, options)
+    started_at = datetime.now(UTC).isoformat()
     started = time.perf_counter()
 
     try:
@@ -261,6 +325,14 @@ def _invoke_claim_graph(
                     durability="sync",
                 )
             except Exception as exc:
+                latency = round(time.perf_counter() - started, 3)
+                _record_work_segment(
+                    claim_id,
+                    telemetry_ctx,
+                    _classify_error_outcome(exc),
+                    started_at,
+                    latency,
+                )
                 observation.update(level="ERROR", status_message=str(exc))
                 raise
 
@@ -270,6 +342,13 @@ def _invoke_claim_graph(
             retrieved_memory = _collect_retrieved_memory(messages)
             interrupt_payload = _extract_interrupt_payload(result)
             latency = round(time.perf_counter() - started, 3)
+            _record_work_segment(
+                claim_id,
+                telemetry_ctx,
+                "interrupted" if interrupt_payload is not None else "completed",
+                started_at,
+                latency,
+            )
             snapshot = _fetch_claim_snapshot(claim_id)
             reply = _format_reply(claim_id, result, snapshot, interrupt_payload)
             observation.update(
@@ -323,6 +402,7 @@ def run_claim_with_metrics(
         llm=llm,
         checkpointer=saver,
         trace_options=trace_options,
+        run_id=trace_options.run_id if trace_options is not None else None,
     )
     graph = build_claim_graph(llm or model(), saver)
     state_cfg: RunnableConfig = {"configurable": {"thread_id": effective_thread}}

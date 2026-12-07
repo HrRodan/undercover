@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from backend import documents
+from backend import documents, telemetry
 from backend.config import (
     DEFAULT_DATA_DIR,
     get_backend_config,
@@ -21,9 +21,11 @@ from backend.config import (
 )
 from backend.models import (
     Base,
+    ClaimModelCallRecord,
     ClaimNoteRecord,
     ClaimRecord,
     ClaimStepRecord,
+    ClaimWorkSegmentRecord,
     CompanyRecord,
     HandlerInboxItemRecord,
     HandlerRecord,
@@ -46,9 +48,12 @@ from backend.queries import (
     list_payments,
 )
 from backend.schemas import (
+    AggregateMetricsSummary,
     ClaimDetail,
+    ClaimModelCallDetail,
     ClaimsManualResponse,
     ClaimSummary,
+    ClaimWorkSegmentDetail,
     DecisionRequest,
     DocumentSectionDetail,
     DocumentSectionSummary,
@@ -56,6 +61,8 @@ from backend.schemas import (
     InboxRespondRequest,
     InstructionsResponse,
     PolicyWordingResponse,
+    RecordModelCallRequest,
+    RecordWorkSegmentRequest,
     UpsertInboxItemRequest,
 )
 from backend.seed import (
@@ -146,12 +153,20 @@ def get_engine() -> Engine:
 
 
 def _schema_needs_upgrade(engine: Engine) -> bool:
-    """Return True if an existing database is missing durable-workflow columns."""
+    """Return True if an existing database is missing required tables or columns."""
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())
     if "claims" not in tables:
         return False
-    required_tables = {"payments", "handler_inbox_items", "claim_notes"}
+    required_tables = {
+        "payments",
+        "handler_inbox_items",
+        "claim_notes",
+        "claim_model_calls",
+        "claim_work_segments",
+        "agent_runs",
+        "agent_run_claims",
+    }
     if not required_tables.issubset(tables):
         return True
     claim_cols = {col["name"] for col in inspector.get_columns("claims")}
@@ -161,6 +176,14 @@ def _schema_needs_upgrade(engine: Engine) -> bool:
         "thread_id",
         "signed_off_at",
         "handler_note",
+        "is_eval_copy",
+        "total_cost_usd",
+        "avg_call_cost_usd",
+        "max_call_cost_usd",
+        "work_duration_seconds",
+        "avg_call_duration_seconds",
+        "max_call_duration_seconds",
+        "total_tokens",
     }.issubset(claim_cols)
 
 
@@ -259,7 +282,7 @@ def _append_step(session: Session, claim_id: str, message: str) -> None:
 
 
 def _clear_claim_fields(claim: ClaimRecord) -> None:
-    """Reset all mutable workflow fields on a ClaimRecord back to waiting."""
+    """Reset all mutable workflow and tracking fields on a ClaimRecord."""
     claim.status = "waiting"
     claim.decision = None
     claim.payout = None
@@ -274,25 +297,52 @@ def _clear_claim_fields(claim: ClaimRecord) -> None:
     claim.sections_read_json = "[]"
     claim.updated_at = None
     claim.thread_id = claim.claim_id
+    claim.last_run_id = None
+    claim.model_name = None
+    claim.reasoning_effort = None
+    claim.model_calls_count = 0
+    claim.tool_calls_count = 0
+    claim.input_tokens = 0
+    claim.output_tokens = 0
+    claim.reasoning_tokens = 0
+    claim.cached_tokens = 0
+    claim.total_tokens = 0
+    claim.total_cost_usd = 0.0
+    claim.avg_call_cost_usd = 0.0
+    claim.max_call_cost_usd = 0.0
+    claim.work_duration_seconds = 0.0
+    claim.avg_call_duration_seconds = 0.0
+    claim.max_call_duration_seconds = 0.0
+    claim.started_at = None
+    claim.finished_at = None
+
+
+def _delete_claim_children(session: Session, claim_id: str) -> None:
+    """Delete steps, payments, inbox items, notes, and telemetry rows for one claim."""
+    session.execute(delete(ClaimStepRecord).where(ClaimStepRecord.claim_id == claim_id))
+    session.execute(delete(PaymentRecord).where(PaymentRecord.claim_id == claim_id))
+    session.execute(
+        delete(HandlerInboxItemRecord).where(
+            HandlerInboxItemRecord.claim_id == claim_id
+        )
+    )
+    session.execute(delete(ClaimNoteRecord).where(ClaimNoteRecord.claim_id == claim_id))
+    session.execute(
+        delete(ClaimModelCallRecord).where(ClaimModelCallRecord.claim_id == claim_id)
+    )
+    session.execute(
+        delete(ClaimWorkSegmentRecord).where(
+            ClaimWorkSegmentRecord.claim_id == claim_id
+        )
+    )
 
 
 def reset_single_claim(session: Session, claim_id: str) -> ClaimDetail:
-    """Reset one claim's state, steps, payments, inbox items, notes, and checkpoints."""
+    """Reset one claim's state, steps, payments, inbox items, notes, and telemetry."""
     with _WRITE_LOCK:
         claim = get_claim_or_404(session, claim_id)
         thread_id = claim.thread_id or claim.claim_id
-        session.execute(
-            delete(ClaimStepRecord).where(ClaimStepRecord.claim_id == claim_id)
-        )
-        session.execute(delete(PaymentRecord).where(PaymentRecord.claim_id == claim_id))
-        session.execute(
-            delete(HandlerInboxItemRecord).where(
-                HandlerInboxItemRecord.claim_id == claim_id
-            )
-        )
-        session.execute(
-            delete(ClaimNoteRecord).where(ClaimNoteRecord.claim_id == claim_id)
-        )
+        _delete_claim_children(session, claim_id)
         _clear_claim_fields(claim)
         session.commit()
         clear_langgraph_checkpoints(session.get_bind(), thread_ids=[thread_id])
@@ -309,18 +359,7 @@ def reset_selected_claims(
         for cid in unique_ids:
             claim = get_claim_or_404(session, cid)
             threads.append(claim.thread_id or claim.claim_id)
-            session.execute(
-                delete(ClaimStepRecord).where(ClaimStepRecord.claim_id == cid)
-            )
-            session.execute(delete(PaymentRecord).where(PaymentRecord.claim_id == cid))
-            session.execute(
-                delete(HandlerInboxItemRecord).where(
-                    HandlerInboxItemRecord.claim_id == cid
-                )
-            )
-            session.execute(
-                delete(ClaimNoteRecord).where(ClaimNoteRecord.claim_id == cid)
-            )
+            _delete_claim_children(session, cid)
             _clear_claim_fields(claim)
         session.commit()
         if threads:
@@ -329,16 +368,21 @@ def reset_selected_claims(
 
 
 def reset_claims(session: Session) -> list[ClaimSummary]:
-    """Reset all claims, steps, payments, inbox items, notes, and checkpoints."""
+    """Reset all operational claims, steps, payments, inbox, notes, and telemetry."""
     with _WRITE_LOCK:
-        session.execute(delete(ClaimStepRecord))
-        session.execute(delete(PaymentRecord))
-        session.execute(delete(HandlerInboxItemRecord))
-        session.execute(delete(ClaimNoteRecord))
-        for claim in session.scalars(select(ClaimRecord)):
+        operational = list(
+            session.scalars(
+                select(ClaimRecord).where(ClaimRecord.is_eval_copy.is_(False))
+            )
+        )
+        threads: list[str] = []
+        for claim in operational:
+            threads.append(claim.thread_id or claim.claim_id)
+            _delete_claim_children(session, claim.claim_id)
             _clear_claim_fields(claim)
         session.commit()
-        clear_langgraph_checkpoints(session.get_bind())
+        if threads:
+            clear_langgraph_checkpoints(session.get_bind(), thread_ids=threads)
         return list_claims(session)
 
 
@@ -419,20 +463,7 @@ def prepare_claims_for_dispatch(
             if claim.status == "decided" and not force_reset_decided:
                 continue
             if claim.status in ("decided", "left_for_handler"):
-                session.execute(
-                    delete(ClaimStepRecord).where(ClaimStepRecord.claim_id == cid)
-                )
-                session.execute(
-                    delete(PaymentRecord).where(PaymentRecord.claim_id == cid)
-                )
-                session.execute(
-                    delete(HandlerInboxItemRecord).where(
-                        HandlerInboxItemRecord.claim_id == cid
-                    )
-                )
-                session.execute(
-                    delete(ClaimNoteRecord).where(ClaimNoteRecord.claim_id == cid)
-                )
+                _delete_claim_children(session, cid)
                 _clear_claim_fields(claim)
                 clear_langgraph_checkpoints(
                     session.get_bind(), thread_ids=[claim.thread_id or claim.claim_id]
@@ -445,14 +476,40 @@ def prepare_claims_for_dispatch(
 
 
 def select_waiting_claim_ids(session: Session, limit: int) -> list[str]:
-    """Return up to limit waiting claim IDs in queue order."""
+    """Return up to limit waiting operational claim IDs in queue order."""
     rows = session.scalars(
         select(ClaimRecord)
-        .where(ClaimRecord.status == "waiting")
+        .where(ClaimRecord.is_eval_copy.is_(False), ClaimRecord.status == "waiting")
         .order_by(ClaimRecord.queue_order)
         .limit(max(1, limit))
     )
     return [row.claim_id for row in rows]
+
+
+def record_claim_model_call(
+    session: Session, claim_id: str, payload: RecordModelCallRequest
+) -> ClaimModelCallDetail:
+    """Record one LLM call's usage and cost and update per-claim aggregates."""
+    return telemetry.record_model_call(session, claim_id, payload, _WRITE_LOCK)
+
+
+def record_claim_work_segment(
+    session: Session, claim_id: str, payload: RecordWorkSegmentRequest
+) -> ClaimWorkSegmentDetail:
+    """Record one active work segment (excluding human wait) on a claim."""
+    return telemetry.record_work_segment(session, claim_id, payload, _WRITE_LOCK)
+
+
+def list_claim_model_calls(
+    session: Session, claim_id: str
+) -> list[ClaimModelCallDetail]:
+    """Return all recorded LLM calls for one claim in chronological order."""
+    return telemetry.list_claim_model_calls(session, claim_id)
+
+
+def get_metrics_summary(session: Session) -> AggregateMetricsSummary:
+    """Return aggregated cost, token, and time metrics across operational claims."""
+    return telemetry.get_metrics_summary(session)
 
 
 def record_step(session: Session, claim_id: str, message: str) -> ClaimDetail:

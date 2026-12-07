@@ -11,6 +11,7 @@ from agent.config import get_agent_config
 from backend.config import get_backend_config
 from backend.models import (
     AddOnRecord,
+    ClaimModelCallRecord,
     ClaimNoteRecord,
     ClaimRecord,
     ClaimStepRecord,
@@ -28,9 +29,11 @@ from backend.schemas import (
     ClaimDetail,
     ClaimDocument,
     ClaimItem,
+    ClaimModelCallDetail,
     ClaimNoteDetail,
     ClaimStep,
     ClaimSummary,
+    ClaimTrackingSummary,
     ConfigResponse,
     CustomerDetail,
     HandlerDetail,
@@ -114,6 +117,30 @@ def inbox_item_to_detail(row: HandlerInboxItemRecord) -> HandlerInboxItemDetail:
     )
 
 
+def claim_to_tracking(row: ClaimRecord) -> ClaimTrackingSummary:
+    """Extract persisted per-claim tracking and call-level aggregates."""
+    return ClaimTrackingSummary(
+        last_run_id=row.last_run_id,
+        model_name=row.model_name,
+        reasoning_effort=row.reasoning_effort,
+        model_calls_count=row.model_calls_count,
+        tool_calls_count=row.tool_calls_count,
+        input_tokens=row.input_tokens,
+        output_tokens=row.output_tokens,
+        reasoning_tokens=row.reasoning_tokens,
+        cached_tokens=row.cached_tokens,
+        total_tokens=row.total_tokens,
+        total_cost_usd=row.total_cost_usd,
+        avg_call_cost_usd=row.avg_call_cost_usd,
+        max_call_cost_usd=row.max_call_cost_usd,
+        work_duration_seconds=row.work_duration_seconds,
+        avg_call_duration_seconds=row.avg_call_duration_seconds,
+        max_call_duration_seconds=row.max_call_duration_seconds,
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+    )
+
+
 def claim_to_summary(row: ClaimRecord) -> ClaimSummary:
     """Convert a ClaimRecord ORM row into a ClaimSummary schema."""
     return ClaimSummary(
@@ -141,6 +168,9 @@ def claim_to_summary(row: ClaimRecord) -> ClaimSummary:
         attempts=row.attempts,
         sections_read=json.loads(row.sections_read_json or "[]"),
         updated_at=row.updated_at,
+        is_eval_copy=bool(row.is_eval_copy),
+        eval_run_id=row.eval_run_id,
+        tracking=claim_to_tracking(row),
     )
 
 
@@ -158,6 +188,13 @@ def claim_to_detail(session: Session, row: ClaimRecord) -> ClaimDetail:
             select(ClaimNoteRecord)
             .where(ClaimNoteRecord.claim_id == row.claim_id)
             .order_by(ClaimNoteRecord.id)
+        )
+    )
+    model_call_rows = list(
+        session.scalars(
+            select(ClaimModelCallRecord)
+            .where(ClaimModelCallRecord.claim_id == row.claim_id)
+            .order_by(ClaimModelCallRecord.id)
         )
     )
     pending_inbox = session.scalar(
@@ -183,6 +220,27 @@ def claim_to_detail(session: Session, row: ClaimRecord) -> ClaimDetail:
         )
         for s in steps
     ]
+    call_models = [
+        ClaimModelCallDetail(
+            id=c.id,
+            claim_id=c.claim_id,
+            run_id=c.run_id,
+            attempt_number=c.attempt_number,
+            node_name=c.node_name,
+            phase=c.phase,
+            model_name=c.model_name,
+            reasoning_effort=c.reasoning_effort,
+            input_tokens=c.input_tokens,
+            output_tokens=c.output_tokens,
+            reasoning_tokens=c.reasoning_tokens,
+            cached_tokens=c.cached_tokens,
+            total_tokens=c.total_tokens,
+            cost_usd=c.cost_usd,
+            duration_seconds=c.duration_seconds,
+            created_at=c.created_at,
+        )
+        for c in model_call_rows
+    ]
     return ClaimDetail(
         **claim_to_summary(row).model_dump(),
         story=row.story,
@@ -194,6 +252,7 @@ def claim_to_detail(session: Session, row: ClaimRecord) -> ClaimDetail:
             inbox_item_to_detail(pending_inbox) if pending_inbox is not None else None
         ),
         payment=payment_to_detail(payment_row) if payment_row is not None else None,
+        model_calls=call_models,
     )
 
 
@@ -206,8 +265,12 @@ def get_claim_or_404(session: Session, claim_id: str) -> ClaimRecord:
 
 
 def list_claims(session: Session) -> list[ClaimSummary]:
-    """Return all claims ordered by their queue position."""
-    rows = session.scalars(select(ClaimRecord).order_by(ClaimRecord.queue_order))
+    """Return all operational claims ordered by their queue position."""
+    rows = session.scalars(
+        select(ClaimRecord)
+        .where(ClaimRecord.is_eval_copy.is_(False))
+        .order_by(ClaimRecord.queue_order)
+    )
     return [claim_to_summary(row) for row in rows]
 
 

@@ -1,6 +1,6 @@
 """SQLAlchemy 2.x ORM models for the UnderCover backend."""
 
-from sqlalchemy import Boolean, Float, Integer, String, Text
+from sqlalchemy import Boolean, Float, Index, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -133,6 +133,165 @@ class ClaimRecord(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     sections_read_json: Mapped[str] = mapped_column(Text, default="[]")
     updated_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_eval_copy: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    eval_run_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    last_run_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    model_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model_calls_count: Mapped[int] = mapped_column(Integer, default=0)
+    tool_calls_count: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    reasoning_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cached_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    avg_call_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    max_call_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    work_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    avg_call_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    max_call_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    started_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    finished_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class ClaimModelCallRecord(Base):
+    """Granular telemetry for a single LLM invocation on a claim."""
+
+    __tablename__ = "claim_model_calls"
+    __table_args__ = (
+        Index("ix_claim_model_calls_claim_created", "claim_id", "created_at"),
+        Index("ix_claim_model_calls_run_claim", "run_id", "claim_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    claim_id: Mapped[str] = mapped_column(String(64), index=True)
+    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    attempt_number: Mapped[int] = mapped_column(Integer, default=1)
+    node_name: Mapped[str] = mapped_column(String(32))
+    phase: Mapped[str] = mapped_column(String(32))
+    model_name: Mapped[str] = mapped_column(String(128))
+    reasoning_effort: Mapped[str] = mapped_column(String(32))
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    reasoning_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cached_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    created_at: Mapped[str] = mapped_column(String(64))
+
+
+class ClaimWorkSegmentRecord(Base):
+    """Active agent execution segment on a claim, excluding human sign-off waits."""
+
+    __tablename__ = "claim_work_segments"
+    __table_args__ = (
+        Index("ix_claim_work_segments_claim_started", "claim_id", "started_at"),
+        Index("ix_claim_work_segments_run_claim", "run_id", "claim_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    claim_id: Mapped[str] = mapped_column(String(64), index=True)
+    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    attempt_number: Mapped[int] = mapped_column(Integer, default=1)
+    phase: Mapped[str] = mapped_column(String(32))
+    outcome: Mapped[str] = mapped_column(String(32))
+    started_at: Mapped[str] = mapped_column(String(64))
+    finished_at: Mapped[str] = mapped_column(String(64))
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    model_calls_count: Mapped[int] = mapped_column(Integer, default=0)
+    tool_calls_count: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AgentRunRecord(Base):
+    """Persisted dispatch or evaluation run with aggregated telemetry and scores."""
+
+    __tablename__ = "agent_runs"
+    __table_args__ = (Index("ix_agent_runs_kind_started", "kind", "started_at"),)
+
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    status: Mapped[str] = mapped_column(String(32), default="running", index=True)
+    dataset: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tiny_only: Mapped[bool] = mapped_column(Boolean, default=False)
+    concurrency: Mapped[int] = mapped_column(Integer, default=3)
+    model_name: Mapped[str] = mapped_column(String(128))
+    reasoning_effort: Mapped[str] = mapped_column(String(32))
+    claim_count: Mapped[int] = mapped_column(Integer, default=0)
+    completed_count: Mapped[int] = mapped_column(Integer, default=0)
+    approved_count: Mapped[int] = mapped_column(Integer, default=0)
+    declined_count: Mapped[int] = mapped_column(Integer, default=0)
+    referred_count: Mapped[int] = mapped_column(Integer, default=0)
+    waiting_sign_off_count: Mapped[int] = mapped_column(Integer, default=0)
+    left_for_handler_count: Mapped[int] = mapped_column(Integer, default=0)
+    in_progress_count: Mapped[int] = mapped_column(Integer, default=0)
+    total_model_calls: Mapped[int] = mapped_column(Integer, default=0)
+    total_input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_reasoning_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_cached_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    avg_cost_per_claim_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    min_cost_per_claim_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    max_cost_per_claim_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    wall_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    sum_claim_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    avg_claim_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    min_claim_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    max_claim_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    decision_accuracy: Mapped[float | None] = mapped_column(Float, nullable=True)
+    accuracy: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cost_of_mistakes: Mapped[float | None] = mapped_column(Float, nullable=True)
+    straight_through_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cohens_kappa: Mapped[float | None] = mapped_column(Float, nullable=True)
+    precision_approve: Mapped[float | None] = mapped_column(Float, nullable=True)
+    recall_approve: Mapped[float | None] = mapped_column(Float, nullable=True)
+    started_at: Mapped[str] = mapped_column(String(64))
+    finished_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class AgentRunClaimRecord(Base):
+    """Per-claim outcome, telemetry snapshot, and eval comparison within one run."""
+
+    __tablename__ = "agent_run_claims"
+    __table_args__ = (
+        Index("ix_agent_run_claims_run_claim", "run_id", "claim_id", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(64), index=True)
+    claim_id: Mapped[str] = mapped_column(String(64), index=True)
+    source_claim_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(64), default="waiting")
+    decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    payout: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    model_calls_count: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    reasoning_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cached_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    work_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    started_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    finished_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    handler_decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    handler_payout: Mapped[float | None] = mapped_column(Float, nullable=True)
+    handler_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decision_match: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    is_right: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    mistake_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    mistake_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class ClaimStepRecord(Base):

@@ -58,6 +58,8 @@ def test_tracing_config_and_usage_extraction(monkeypatch: pytest.MonkeyPatch) ->
         "llm_cost": 0.0035,
         "input_tokens": 300,
         "output_tokens": 75,
+        "reasoning_tokens": 0,
+        "cached_tokens": 0,
         "total_tokens": 375,
         "model_calls": 2,
     }

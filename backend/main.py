@@ -9,13 +9,16 @@ from agent.tracing import TraceSpec, flush_traces, traced_span
 from backend import agent_client, db, payout, prechecks
 from backend.schemas import (
     AgentStatusResponse,
+    AggregateMetricsSummary,
     BulkResetResponse,
     ClaimContextResponse,
     ClaimDecisionResponse,
     ClaimDetail,
+    ClaimModelCallDetail,
     ClaimResetResponse,
     ClaimsManualResponse,
     ClaimSummary,
+    ClaimWorkSegmentDetail,
     ConfigResponse,
     CustomerDetail,
     DecisionRequest,
@@ -34,6 +37,8 @@ from backend.schemas import (
     PayRequest,
     PolicyDetail,
     PolicyWordingResponse,
+    RecordModelCallRequest,
+    RecordWorkSegmentRequest,
     ResetSelectedClaimsRequest,
     RunAcceptedResponse,
     RunAllClaimsRequest,
@@ -257,6 +262,45 @@ def record_claim_step(
 ) -> ClaimDetail:
     """Record a progress step while the agent works on a claim."""
     return db.record_step(session, claim_id, payload.message)
+
+
+@app.post(
+    "/api/claims/{claim_id}/model-calls",
+    operation_id="record_claim_model_call",
+)
+def record_claim_model_call(
+    claim_id: str, payload: RecordModelCallRequest, session: DbSession
+) -> ClaimModelCallDetail:
+    """Record token usage, OpenRouter cost, and latency for one LLM call."""
+    return db.record_claim_model_call(session, claim_id, payload)
+
+
+@app.get(
+    "/api/claims/{claim_id}/model-calls",
+    operation_id="list_claim_model_calls",
+)
+def list_claim_model_calls(
+    claim_id: str, session: DbSession
+) -> list[ClaimModelCallDetail]:
+    """Return all recorded LLM calls for a claim in chronological order."""
+    return db.list_claim_model_calls(session, claim_id)
+
+
+@app.post(
+    "/api/claims/{claim_id}/work-segments",
+    operation_id="record_claim_work_segment",
+)
+def record_claim_work_segment(
+    claim_id: str, payload: RecordWorkSegmentRequest, session: DbSession
+) -> ClaimWorkSegmentDetail:
+    """Record an active agent work segment excluding any wait for handler sign-off."""
+    return db.record_claim_work_segment(session, claim_id, payload)
+
+
+@app.get("/api/metrics/summary", operation_id="get_metrics_summary")
+def get_metrics_summary(session: DbSession) -> AggregateMetricsSummary:
+    """Return aggregated cost, token, and time metrics across operational claims."""
+    return db.get_metrics_summary(session)
 
 
 @app.post("/api/payout/calculate", operation_id="calculate_payout")

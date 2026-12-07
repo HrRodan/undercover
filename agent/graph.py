@@ -2,6 +2,8 @@
 
 import json
 import operator
+import time
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from langchain_core.language_models import BaseChatModel
@@ -29,6 +31,67 @@ from agent.tools import (
     get_backend_client,
     log_step,
 )
+from agent.tracing import extract_message_usage
+
+
+@dataclass
+class RunTelemetryContext:
+    """Mutable per-invocation telemetry accumulator passed into the claim graph."""
+
+    run_id: str | None = None
+    attempt_number: int = 1
+    phase: str = "run"
+    model_name: str = ""
+    reasoning_effort: str = "none"
+    model_calls_count: int = 0
+    tool_calls_count: int = 0
+    total_cost_usd: float = 0.0
+    total_tokens: int = 0
+
+
+def _default_telemetry_context() -> RunTelemetryContext:
+    """Build a RunTelemetryContext populated from the active agent config."""
+    cfg = get_agent_config()
+    return RunTelemetryContext(
+        model_name=cfg.claim_model_name,
+        reasoning_effort=cfg.claim_reasoning_effort or "none",
+    )
+
+
+def _record_llm_call_telemetry(
+    claim_id: str,
+    node_name: str,
+    raw_msg: Any,
+    duration_seconds: float,
+    telemetry_ctx: RunTelemetryContext,
+) -> None:
+    """Persist one LLM call's usage and cost to the backend and accumulate stats."""
+    usage = extract_message_usage(raw_msg)
+    telemetry_ctx.model_calls_count += 1
+    telemetry_ctx.total_cost_usd = round(
+        telemetry_ctx.total_cost_usd + float(usage["cost_usd"]), 6
+    )
+    telemetry_ctx.total_tokens += int(usage["total_tokens"])
+    with get_backend_client() as client:
+        res = client.post(
+            f"/api/claims/{claim_id}/model-calls",
+            json={
+                "run_id": telemetry_ctx.run_id,
+                "attempt_number": telemetry_ctx.attempt_number,
+                "node_name": node_name,
+                "phase": telemetry_ctx.phase,
+                "model_name": telemetry_ctx.model_name,
+                "reasoning_effort": telemetry_ctx.reasoning_effort,
+                "input_tokens": int(usage["input_tokens"]),
+                "output_tokens": int(usage["output_tokens"]),
+                "reasoning_tokens": int(usage["reasoning_tokens"]),
+                "cached_tokens": int(usage["cached_tokens"]),
+                "total_tokens": int(usage["total_tokens"]),
+                "cost_usd": float(usage["cost_usd"]),
+                "duration_seconds": round(max(0.0, duration_seconds), 3),
+            },
+        )
+        res.raise_for_status()
 
 
 class ClaimDecision(BaseModel):
@@ -101,7 +164,14 @@ def _build_initial_context(claim_id: str) -> tuple[str, list[dict[str, Any]]]:
 
     claim = dict(bundle["claim"])
     claim_items: list[dict[str, Any]] = list(claim.get("items") or [])
-    for transient_key in ("steps", "sections_read", "notes", "pending_inbox_item"):
+    for transient_key in (
+        "steps",
+        "sections_read",
+        "notes",
+        "pending_inbox_item",
+        "model_calls",
+        "tracking",
+    ):
         claim.pop(transient_key, None)
 
     compact_bundle = {
@@ -144,12 +214,28 @@ def _invoke_with_retries(runnable: Any, messages: list[AnyMessage]) -> Any:
         raise
 
 
+def _parse_structured_result(result: Any) -> tuple[ClaimDecision, Any]:
+    """Extract (ClaimDecision, raw_message) from structured output output."""
+    if isinstance(result, dict) and "parsed" in result:
+        parsed = result["parsed"]
+        raw = result.get("raw")
+        if isinstance(parsed, ClaimDecision):
+            return parsed, raw
+        if isinstance(parsed, dict):
+            return ClaimDecision.model_validate(parsed), raw
+    if isinstance(result, ClaimDecision):
+        return result, None
+    if isinstance(result, dict):
+        return ClaimDecision.model_validate(result), None
+    raise ValueError(f"Unexpected structured output payload: {type(result).__name__}")
+
+
 def _extract_structured_decision(
     llm: BaseChatModel,
     system_prompt: str,
     messages: list[AnyMessage],
-) -> ClaimDecision:
-    """Obtain a validated ClaimDecision via structured output or JSON fallback."""
+) -> tuple[ClaimDecision, Any]:
+    """Obtain a validated ClaimDecision and raw AIMessage for usage tracking."""
     prompt_msgs: list[AnyMessage] = [
         SystemMessage(content=system_prompt),
         *messages,
@@ -162,16 +248,13 @@ def _extract_structured_decision(
         ),
     ]
     if getattr(llm, "_llm_type", "") != "generic-fake-chat-model":
-        decider = llm.with_structured_output(ClaimDecision)
+        decider = llm.with_structured_output(ClaimDecision, include_raw=True)
         result = _invoke_with_retries(decider, prompt_msgs)
-        if isinstance(result, ClaimDecision):
-            return result
-        if isinstance(result, dict):
-            return ClaimDecision.model_validate(result)
+        return _parse_structured_result(result)
 
     raw_msg = _invoke_with_retries(llm, prompt_msgs)
     text = str(getattr(raw_msg, "text", getattr(raw_msg, "content", ""))).strip()
-    return ClaimDecision.model_validate(json.loads(text))
+    return ClaimDecision.model_validate(json.loads(text)), raw_msg
 
 
 def _execute_single_tool_call(
@@ -406,10 +489,16 @@ def after_decide(state: ClaimState) -> Literal["approval", "pay", "__end__"]:
 class _ModelNodes:
     """Bound LLM node handlers for the agent loop and structured decision step."""
 
-    def __init__(self, llm: BaseChatModel, max_calls: int) -> None:
+    def __init__(
+        self,
+        llm: BaseChatModel,
+        max_calls: int,
+        telemetry_ctx: RunTelemetryContext,
+    ) -> None:
         self._llm = llm
         self._model_with_tools = llm.bind_tools(CLAIM_GRAPH_TOOLS)
         self._max_calls = max_calls
+        self._telemetry_ctx = telemetry_ctx
 
     def agent(self, state: ClaimState) -> dict[str, Any]:
         """Invoke the LLM with tools and the current conversation state."""
@@ -418,15 +507,21 @@ class _ModelNodes:
             SystemMessage(content=state.get("system_prompt", "")),
             *state["messages"],
         ]
+        started = time.perf_counter()
         response = _invoke_with_retries(self._model_with_tools, messages)
+        duration = time.perf_counter() - started
         check_cancelled()
         if not isinstance(response, AIMessage):
             response = AIMessage(content=str(response))
+        _record_llm_call_telemetry(
+            state["claim_id"], "agent", response, duration, self._telemetry_ctx
+        )
         called = [
             str(call.get("name", ""))
             for call in (response.tool_calls or [])
             if call.get("name")
         ]
+        self._telemetry_ctx.tool_calls_count += len(called)
         return {
             "messages": [response],
             "model_calls": int(state.get("model_calls", 0)) + 1,
@@ -437,10 +532,15 @@ class _ModelNodes:
         """Produce a structured ClaimDecision and record it idempotently."""
         check_cancelled()
         claim_id = state["claim_id"]
-        structured = _extract_structured_decision(
+        started = time.perf_counter()
+        structured, raw_msg = _extract_structured_decision(
             self._llm, state.get("system_prompt", ""), list(state["messages"])
         )
+        duration = time.perf_counter() - started
         check_cancelled()
+        _record_llm_call_telemetry(
+            claim_id, "decide", raw_msg, duration, self._telemetry_ctx
+        )
         final_decision = structured.decision
         final_payout = (
             round(float(structured.payout), 2) if final_decision == "approve" else 0.0
@@ -503,9 +603,15 @@ class _ModelNodes:
 def build_claim_graph(
     llm: BaseChatModel,
     checkpointer: BaseCheckpointSaver[Any],
+    telemetry_ctx: RunTelemetryContext | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
     """Compile the hand-written LangGraph StateGraph for one claim."""
-    model_nodes = _ModelNodes(llm, max_calls=get_agent_config().max_model_calls)
+    active_ctx = telemetry_ctx or _default_telemetry_context()
+    model_nodes = _ModelNodes(
+        llm,
+        max_calls=get_agent_config().max_model_calls,
+        telemetry_ctx=active_ctx,
+    )
     builder = StateGraph(ClaimState)
     builder.add_node("load_context", load_context_node)
     builder.add_node("agent", model_nodes.agent)

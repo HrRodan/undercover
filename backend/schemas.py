@@ -92,6 +92,145 @@ class HandlerInboxItemDetail(BaseModel):
     resolved_at: str | None
 
 
+class ClaimTrackingSummary(BaseModel):
+    """Per-claim tracking parameters and call-level aggregations persisted in DB."""
+
+    last_run_id: str | None
+    model_name: str | None
+    reasoning_effort: str | None
+    model_calls_count: int
+    tool_calls_count: int
+    input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int
+    cached_tokens: int
+    total_tokens: int
+    total_cost_usd: float
+    avg_call_cost_usd: float
+    max_call_cost_usd: float
+    work_duration_seconds: float
+    avg_call_duration_seconds: float
+    max_call_duration_seconds: float
+    started_at: str | None
+    finished_at: str | None
+
+
+class ClaimModelCallDetail(BaseModel):
+    """Granular telemetry record for a single LLM call on a claim."""
+
+    id: int
+    claim_id: str
+    run_id: str | None
+    attempt_number: int
+    node_name: str
+    phase: str
+    model_name: str
+    reasoning_effort: str
+    input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int
+    cached_tokens: int
+    total_tokens: int
+    cost_usd: float
+    duration_seconds: float
+    created_at: str
+
+
+class ClaimWorkSegmentDetail(BaseModel):
+    """Active agent work segment on a claim, excluding human sign-off wait."""
+
+    id: int
+    claim_id: str
+    run_id: str | None
+    attempt_number: int
+    phase: str
+    outcome: str
+    started_at: str
+    finished_at: str
+    duration_seconds: float
+    model_calls_count: int
+    tool_calls_count: int
+    cost_usd: float
+    total_tokens: int
+
+
+class RecordModelCallRequest(BaseModel):
+    """Request body for recording one LLM call's token usage, cost, and latency."""
+
+    run_id: str | None
+    attempt_number: int
+    node_name: str
+    phase: str
+    model_name: str
+    reasoning_effort: str
+    input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int
+    cached_tokens: int
+    total_tokens: int
+    cost_usd: float
+    duration_seconds: float
+
+
+class RecordWorkSegmentRequest(BaseModel):
+    """Request body for recording one active agent execution segment on a claim."""
+
+    run_id: str | None
+    attempt_number: int
+    phase: str
+    outcome: str
+    started_at: str
+    finished_at: str
+    duration_seconds: float
+    model_calls_count: int
+    tool_calls_count: int
+    cost_usd: float
+    total_tokens: int
+
+
+class TierMetricsBreakdown(BaseModel):
+    """Aggregated tracking metrics for one operational claim difficulty tier."""
+
+    tier: str
+    claim_count: int
+    tracked_claims: int
+    total_cost_usd: float
+    avg_cost_usd: float
+    max_cost_usd: float
+    total_tokens: int
+    avg_tokens: float
+    total_work_seconds: float
+    avg_work_seconds: float
+    max_work_seconds: float
+
+
+class AggregateMetricsSummary(BaseModel):
+    """Aggregated tracking metrics across all operational claims in the database."""
+
+    total_claims: int
+    tracked_claims: int
+    total_model_calls: int
+    avg_model_calls: float
+    max_model_calls: int
+    total_tool_calls: int
+    total_input_tokens: int
+    total_output_tokens: int
+    total_reasoning_tokens: int
+    total_cached_tokens: int
+    total_tokens: int
+    avg_tokens_per_claim: float
+    max_tokens_per_claim: int
+    total_cost_usd: float
+    avg_cost_usd: float
+    min_cost_usd: float
+    max_cost_usd: float
+    total_work_seconds: float
+    avg_work_seconds: float
+    min_work_seconds: float
+    max_work_seconds: float
+    by_tier: list[TierMetricsBreakdown]
+
+
 class ClaimSummary(BaseModel):
     """Summary representation of a claim in the queue."""
 
@@ -119,6 +258,9 @@ class ClaimSummary(BaseModel):
     attempts: int
     sections_read: list[str]
     updated_at: str | None
+    is_eval_copy: bool
+    eval_run_id: str | None
+    tracking: ClaimTrackingSummary
 
 
 class ClaimDetail(ClaimSummary):
@@ -131,6 +273,7 @@ class ClaimDetail(ClaimSummary):
     notes: list[ClaimNoteDetail]
     pending_inbox_item: HandlerInboxItemDetail | None
     payment: PaymentDetail | None
+    model_calls: list[ClaimModelCallDetail]
 
 
 class PlanDetails(BaseModel):
