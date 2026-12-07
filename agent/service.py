@@ -4,17 +4,23 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
 
 from agent.checkpointer import close_checkpointer, get_checkpointer
-from agent.runner import get_runner
+from agent.runner import ActiveRunConflictError, get_runner
 
 
 class StartRunsRequest(BaseModel):
     """Request body listing claim IDs to run in parallel."""
 
     claim_ids: list[str]
+
+
+class StartDispatchRequest(BaseModel):
+    """Request body starting a swarm dispatch at concurrency N."""
+
+    concurrency: int = Field(ge=1, le=25)
 
 
 class ResumeClaimRequest(BaseModel):
@@ -35,9 +41,11 @@ class ResetThreadsRequest(BaseModel):
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialize the checkpointer and trigger startup recovery on service start."""
+    """Initialize checkpointer, mark stale runs stopped, and recover inbox resumes."""
     get_checkpointer()
-    get_runner().recover_pending_claims()
+    runner = get_runner()
+    runner.mark_stale_runs_stopped()
+    runner.recover_pending_claims(inbox_only=True)
     yield
     close_checkpointer()
 
@@ -49,6 +57,15 @@ app = FastAPI(title="UnderCover Agent Service", lifespan=lifespan)
 def agent_health() -> dict[str, Any]:
     """Return Agent Service liveness, active workers, and max concurrency."""
     return get_runner().get_status()
+
+
+@app.post("/dispatch", operation_id="start_dispatch_run")
+def start_dispatch_run(payload: StartDispatchRequest) -> dict[str, Any]:
+    """Start a background swarm dispatch at concurrency N, refusing if one is active."""
+    try:
+        return get_runner().start_dispatch(payload.concurrency)
+    except ActiveRunConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/runs", operation_id="start_claim_runs")

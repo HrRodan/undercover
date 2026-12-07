@@ -2,12 +2,14 @@
 
 from typing import Annotated
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy.orm import Session
 
 from agent.tracing import TraceSpec, flush_traces, traced_span
 from backend import agent_client, db, payout, prechecks
 from backend.schemas import (
+    AgentRunDetail,
+    AgentRunSummary,
     AgentStatusResponse,
     AggregateMetricsSummary,
     BulkResetResponse,
@@ -20,12 +22,14 @@ from backend.schemas import (
     ClaimSummary,
     ClaimWorkSegmentDetail,
     ConfigResponse,
+    CreateRunRequest,
     CustomerDetail,
     DecisionRequest,
     DocumentSearchRequest,
     DocumentSectionDetail,
     DocumentSectionSummary,
     FailClaimRequest,
+    FinishRunRequest,
     HandlerDetail,
     HandlerInboxItemDetail,
     InboxRespondRequest,
@@ -39,18 +43,23 @@ from backend.schemas import (
     PolicyWordingResponse,
     RecordModelCallRequest,
     RecordWorkSegmentRequest,
+    RegisterRunClaimsRequest,
     ResetSelectedClaimsRequest,
     RunAcceptedResponse,
     RunAllClaimsRequest,
     RunSelectedClaimsRequest,
     SectionReadRequest,
     SignOffRequest,
+    StartDispatchRequest,
+    StartRunAcceptedResponse,
     StepRequest,
     StopAllResponse,
+    StopRunningRunsResponse,
     UpsertInboxItemRequest,
 )
 
 app = FastAPI(title="UnderCover")
+_HTTP_ERROR_MIN = 400
 
 DbSession = Annotated[Session, Depends(db.get_session)]
 
@@ -74,8 +83,13 @@ def get_agent_status() -> AgentStatusResponse:
     return AgentStatusResponse(
         status=str(raw.get("status", "offline")),
         active_workers=int(raw.get("active_workers", 0)),
+        queued_claims=int(raw.get("queued_claims", 0)),
         max_concurrency=int(raw.get("max_concurrency", 25)),
         active_claims=[str(cid) for cid in raw.get("active_claims", [])],
+        active_run_id=(str(raw["active_run_id"]) if raw.get("active_run_id") else None),
+        active_run_kind=(
+            str(raw["active_run_kind"]) if raw.get("active_run_kind") else None
+        ),
     )
 
 
@@ -421,6 +435,64 @@ def run_all_claims(
     )
 
 
+@app.post("/api/dispatches/start", operation_id="start_dispatch")
+def start_dispatch(payload: StartDispatchRequest) -> StartRunAcceptedResponse:
+    """Start a swarm dispatch with N concurrent claim agents via the Agent Service."""
+    status_code, body = agent_client.start_dispatch(payload.concurrency)
+    if status_code >= _HTTP_ERROR_MIN:
+        raise HTTPException(
+            status_code=status_code,
+            detail=str(body.get("detail") or "Unable to start dispatch."),
+        )
+    return StartRunAcceptedResponse(
+        status=str(body.get("status", "accepted")),
+        run_id=str(body.get("run_id", "")),
+        kind="dispatch",
+        concurrency=int(body.get("concurrency", payload.concurrency)),
+        message=str(body.get("message", "Dispatch started.")),
+    )
+
+
+@app.post("/api/runs", operation_id="create_agent_run")
+def create_agent_run(payload: CreateRunRequest, session: DbSession) -> AgentRunDetail:
+    """Create a new persisted dispatch or evaluation run record."""
+    return db.create_agent_run(session, payload)
+
+
+@app.get("/api/runs", operation_id="list_agent_runs")
+def list_agent_runs(session: DbSession) -> list[AgentRunSummary]:
+    """Return all dispatch and evaluation runs ordered newest first."""
+    return db.list_agent_runs(session)
+
+
+@app.get("/api/runs/{run_id}", operation_id="get_agent_run")
+def get_agent_run(run_id: str, session: DbSession) -> AgentRunDetail:
+    """Return full details, per-claim tracking, and summary for one run."""
+    return db.get_agent_run_detail(session, run_id)
+
+
+@app.post("/api/runs/{run_id}/claims", operation_id="register_agent_run_claims")
+def register_agent_run_claims(
+    run_id: str, payload: RegisterRunClaimsRequest, session: DbSession
+) -> AgentRunDetail:
+    """Register target claim IDs against a running dispatch or evaluation."""
+    return db.register_agent_run_claims(session, run_id, payload.claim_ids)
+
+
+@app.post("/api/runs/{run_id}/finish", operation_id="finish_agent_run")
+def finish_agent_run(
+    run_id: str, payload: FinishRunRequest, session: DbSession
+) -> AgentRunDetail:
+    """Finalize a run's aggregates and terminal status."""
+    return db.finish_agent_run(session, run_id, payload.status)
+
+
+@app.post("/api/runs/stop-running", operation_id="stop_running_agent_runs")
+def stop_running_agent_runs(session: DbSession) -> StopRunningRunsResponse:
+    """Mark every currently running dispatch or evaluation as stopped."""
+    return StopRunningRunsResponse(stopped_run_ids=db.stop_running_agent_runs(session))
+
+
 @app.post("/api/claims/stop-all", operation_id="stop_all_claims")
 def stop_all_claims(session: DbSession) -> StopAllResponse:
     """Stop all running claim agents and return in-progress claims to waiting."""
@@ -431,6 +503,7 @@ def stop_all_claims(session: DbSession) -> StopAllResponse:
         else []
     )
     db_stopped = db.stop_in_progress_claims(session)
+    db.stop_running_agent_runs(session)
     merged = list(dict.fromkeys([*agent_stopped, *db_stopped]))
     return StopAllResponse(
         status="stopped",

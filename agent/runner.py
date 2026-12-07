@@ -2,23 +2,31 @@
 
 import ssl
 import threading
+import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import suppress
+from datetime import UTC, datetime
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
+from agent import dispatcher
 from agent import main as agent_main
 from agent.cancellation import (
     ClaimCancelledError,
     RunCancellationToken,
     use_cancel_token,
 )
-from agent.checkpointer import delete_thread, get_checkpointer
+from agent.checkpointer import delete_thread, new_checkpointer
 from agent.config import get_agent_config
 from agent.graph import build_claim_graph
 from agent.tools import MAX_ATTEMPTS_BEFORE_HANDLER, get_backend_client
+
+
+class ActiveRunConflictError(Exception):
+    """Raised when starting a dispatch or evaluation while another run is active."""
 
 
 def _warm_ssl() -> None:
@@ -81,8 +89,13 @@ class ClaimAgentRunner:
         self._lock = threading.Lock()
         self._active_claims: set[str] = set()
         self._running_claims: set[str] = set()
+        self._resuming_claims: set[str] = set()
         self._futures: dict[str, Future[str]] = {}
         self._cancel_tokens: dict[str, RunCancellationToken] = {}
+        self._active_run_id: str | None = None
+        self._active_run_kind: str | None = None
+        self._active_run_cancel: RunCancellationToken | None = None
+        self._active_run_thread: threading.Thread | None = None
 
     @property
     def max_concurrency(self) -> int:
@@ -94,17 +107,34 @@ class ClaimAgentRunner:
         with self._lock:
             running = sorted(self._running_claims)
             active = sorted(self._active_claims)
+            active_run_id = self._active_run_id
+            active_run_kind = self._active_run_kind
         return {
             "status": "ok",
             "active_workers": len(running),
             "queued_claims": max(0, len(active) - len(running)),
             "max_concurrency": self._max_concurrency,
             "active_claims": active,
+            "active_run_id": active_run_id,
+            "active_run_kind": active_run_kind,
         }
 
     def _claim_saver(self) -> BaseCheckpointSaver[Any]:
-        """Return the injected or process-wide checkpointer."""
-        return self._checkpointer or get_checkpointer()
+        """Return the injected checkpointer or a fresh per-run PostgresSaver."""
+        return self._checkpointer or new_checkpointer()
+
+    def _mark_swarm_claim_start(self, claim_id: str) -> None:
+        """Track a claim as actively running inside the LangGraph swarm dispatcher."""
+        with self._lock:
+            self._active_claims.add(claim_id)
+            self._running_claims.add(claim_id)
+
+    def _mark_swarm_claim_finish(self, claim_id: str) -> None:
+        """Remove a finished swarm claim from active worker tracking."""
+        with self._lock:
+            self._running_claims.discard(claim_id)
+            if claim_id not in self._cancel_tokens:
+                self._active_claims.discard(claim_id)
 
     def _release_claim_slot(self, claim_id: str, token: RunCancellationToken) -> None:
         """Release active claim tracking only if this token still owns the slot."""
@@ -112,6 +142,7 @@ class ClaimAgentRunner:
             if self._cancel_tokens.get(claim_id) is token:
                 self._active_claims.discard(claim_id)
                 self._running_claims.discard(claim_id)
+                self._resuming_claims.discard(claim_id)
                 self._futures.pop(claim_id, None)
                 self._cancel_tokens.pop(claim_id, None)
 
@@ -222,23 +253,140 @@ class ClaimAgentRunner:
                 return False
             token = RunCancellationToken()
             self._active_claims.add(claim_id)
+            self._resuming_claims.add(claim_id)
             self._cancel_tokens[claim_id] = token
             self._futures[claim_id] = self._executor.submit(
                 self._resume_claim_worker, claim_id, resume_payload, token
             )
         return True
 
+    def _finish_backend_run(self, run_id: str, status: str) -> None:
+        """Notify the backend to finalize a run's aggregates and terminal status."""
+        with suppress(Exception), get_backend_client() as client:
+            client.post(f"/api/runs/{run_id}/finish", json={"status": status})
+
+    def _execute_dispatch_run(
+        self,
+        run_id: str,
+        concurrency: int,
+        token: RunCancellationToken,
+    ) -> None:
+        """Background thread creating and running one swarm dispatch via LangGraph."""
+        cfg = get_agent_config()
+        final_status = "completed"
+        try:
+            with self._lock:
+                skip_ids = frozenset(self._resuming_claims)
+            target_claims = dispatcher._select_dispatchable_claims(skip_ids)
+            with get_backend_client() as client:
+                res = client.post(
+                    "/api/runs",
+                    json={
+                        "run_id": run_id,
+                        "kind": "dispatch",
+                        "dataset": None,
+                        "tiny_only": False,
+                        "concurrency": concurrency,
+                        "model_name": cfg.claim_model_name,
+                        "reasoning_effort": cfg.claim_reasoning_effort or "none",
+                        "claim_ids": target_claims,
+                    },
+                )
+                res.raise_for_status()
+            if target_claims and not token.is_cancelled():
+                with self._lock:
+                    self._active_claims.update(target_claims)
+                dispatcher.dispatch_claims(
+                    dispatcher.DispatchOptions(
+                        concurrency=concurrency,
+                        run_id=run_id,
+                        is_eval=False,
+                        claim_ids=target_claims,
+                        skip_claim_ids=skip_ids,
+                        llm=self._llm,
+                        checkpointer=self._checkpointer,
+                        cancel_token=token,
+                        on_claim_start=self._mark_swarm_claim_start,
+                        on_claim_finish=self._mark_swarm_claim_finish,
+                    )
+                )
+            if token.is_cancelled():
+                final_status = "stopped"
+        except Exception:
+            final_status = "stopped" if token.is_cancelled() else "failed"
+        finally:
+            self._finish_backend_run(run_id, final_status)
+            with self._lock:
+                if self._active_run_id == run_id:
+                    self._active_run_id = None
+                    self._active_run_kind = None
+                    self._active_run_cancel = None
+                    self._active_run_thread = None
+                self._active_claims = set(self._cancel_tokens.keys())
+
+    def start_dispatch(self, concurrency: int) -> dict[str, Any]:
+        """Start one background swarm dispatch at concurrency N, or raise 409."""
+        clamped = max(1, min(dispatcher.MAX_SWARM_CONCURRENCY, int(concurrency)))
+        run_id = (
+            f"DSP-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+        )
+        token = RunCancellationToken()
+        with self._lock:
+            if self._active_run_id is not None:
+                raise ActiveRunConflictError(
+                    f"A {self._active_run_kind} run ({self._active_run_id}) "
+                    "is already running."
+                )
+            self._active_run_id = run_id
+            self._active_run_kind = "dispatch"
+            self._active_run_cancel = token
+            worker = threading.Thread(
+                target=self._execute_dispatch_run,
+                args=(run_id, clamped, token),
+                name=f"dispatch-{run_id}",
+                daemon=True,
+            )
+            self._active_run_thread = worker
+        worker.start()
+        return {
+            "status": "accepted",
+            "run_id": run_id,
+            "kind": "dispatch",
+            "concurrency": clamped,
+            "message": f"Started dispatch {run_id} with N={clamped}.",
+        }
+
+    def wait_active_run(self, timeout: float | None = None) -> None:
+        """Wait for any currently running dispatch or evaluation thread to finish."""
+        with self._lock:
+            thread = self._active_run_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
+
+    def mark_stale_runs_stopped(self) -> list[str]:
+        """Mark any backend runs still in 'running' status as 'stopped'."""
+        with suppress(Exception), get_backend_client() as client:
+            res = client.post("/api/runs/stop-running")
+            if res.is_success:
+                ids: list[str] = list(res.json().get("stopped_run_ids") or [])
+                return ids
+        return []
+
     def stop_all(self) -> dict[str, Any]:
-        """Terminate all queued and running claim agents and their HTTP clients."""
+        """Terminate all queued and running claim agents and active swarm runs."""
         with self._lock:
             stopped_ids = sorted(self._active_claims)
             futures = dict(self._futures)
             tokens = list(self._cancel_tokens.values())
+            active_run_cancel = self._active_run_cancel
             self._active_claims.clear()
             self._running_claims.clear()
+            self._resuming_claims.clear()
             self._futures.clear()
             self._cancel_tokens.clear()
 
+        if active_run_cancel is not None:
+            active_run_cancel.cancel()
         cancelled_queued = 0
         for fut in futures.values():
             if fut.cancel():
@@ -249,6 +397,7 @@ class ClaimAgentRunner:
         saver = self._claim_saver()
         for cid in stopped_ids:
             delete_thread(cid, checkpointer=saver)
+        self.mark_stale_runs_stopped()
 
         return {
             "status": "stopped",
@@ -281,8 +430,8 @@ class ClaimAgentRunner:
             count += 1
         return count
 
-    def recover_pending_claims(self) -> list[str]:
-        """Resume any in-progress claims left by a restart or offline inbox response."""
+    def recover_pending_claims(self, *, inbox_only: bool = False) -> list[str]:
+        """Resume interrupted inbox responses (and optionally mid-flight claims)."""
         try:
             with get_backend_client() as client:
                 claims_res = client.get("/api/claims")
@@ -322,7 +471,7 @@ class ClaimAgentRunner:
                 }
                 if self.submit_resume(cid, payload):
                     recovered.append(cid)
-            elif self.submit_claims([cid]):
+            elif not inbox_only and self.submit_claims([cid]):
                 recovered.append(cid)
         return recovered
 

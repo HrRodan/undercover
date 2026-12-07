@@ -88,6 +88,39 @@ def notify_stop_all() -> dict[str, Any] | None:
     return None
 
 
+def start_dispatch(concurrency: int) -> tuple[int, dict[str, Any]]:
+    """Ask the Agent Service to start a swarm dispatch with concurrency N."""
+    try:
+        res = _get_client().post("/dispatch", json={"concurrency": concurrency})
+        return res.status_code, dict(res.json())
+    except httpx.HTTPError:
+        return (
+            503,
+            {"detail": ("Agent service is not running. Start it with `npm run dev`.")},
+        )
+
+
+def start_evaluation(
+    dataset: str, tiny_only: bool, concurrency: int
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Agent Service to start an evaluation run on dataset with N workers."""
+    try:
+        res = _get_client().post(
+            "/evaluate",
+            json={
+                "dataset": dataset,
+                "tiny_only": tiny_only,
+                "concurrency": concurrency,
+            },
+        )
+        return res.status_code, dict(res.json())
+    except httpx.HTTPError:
+        return (
+            503,
+            {"detail": ("Agent service is not running. Start it with `npm run dev`.")},
+        )
+
+
 def fetch_agent_status() -> dict[str, Any]:
     """Fetch live worker status from the Agent Service, or report offline."""
     cfg = get_backend_config()
@@ -104,4 +137,6 @@ def fetch_agent_status() -> dict[str, Any]:
         "queued_claims": 0,
         "max_concurrency": cfg.max_concurrency,
         "active_claims": [],
+        "active_run_id": None,
+        "active_run_kind": None,
     }

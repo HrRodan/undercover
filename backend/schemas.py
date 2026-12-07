@@ -562,6 +562,155 @@ class AgentStatusResponse(BaseModel):
     queued_claims: int = 0
     max_concurrency: int
     active_claims: list[str]
+    active_run_id: str | None = None
+    active_run_kind: str | None = None
+
+
+class StartDispatchRequest(BaseModel):
+    """Request body for starting a swarm dispatch with N concurrent claim agents."""
+
+    concurrency: int = Field(ge=1, le=25)
+
+
+class StartRunAcceptedResponse(BaseModel):
+    """Response returned when the Agent Service accepts a dispatch or evaluation."""
+
+    status: str
+    run_id: str
+    kind: str
+    concurrency: int
+    message: str
+
+
+class CreateRunRequest(BaseModel):
+    """Request body for creating a persisted dispatch or evaluation run record."""
+
+    run_id: str
+    kind: Literal["dispatch", "evaluation"]
+    dataset: str | None
+    tiny_only: bool
+    concurrency: int
+    model_name: str
+    reasoning_effort: str
+    claim_ids: list[str]
+
+
+class RegisterRunClaimsRequest(BaseModel):
+    """Request body registering claims worked by a run."""
+
+    claim_ids: list[str]
+
+
+class FinishRunRequest(BaseModel):
+    """Request body finalizing a run with its terminal status."""
+
+    status: Literal["completed", "stopped", "failed"]
+
+
+class PendingSignOffItem(BaseModel):
+    """Approved payout awaiting handler sign-off in a dispatch summary."""
+
+    claim_id: str
+    payout: float
+    summary: str
+
+
+class DispatchSummary(BaseModel):
+    """Deterministic dispatch summary built strictly from database records."""
+
+    approved_count: int
+    declined_count: int
+    referred_count: int
+    pending_sign_offs: list[PendingSignOffItem]
+    left_for_handler_claims: list[str]
+    in_progress_claims: list[str]
+
+
+class RunClaimDetail(BaseModel):
+    """Per-claim status, telemetry, and optional eval comparison for one run."""
+
+    claim_id: str
+    source_claim_id: str | None
+    status: str
+    decision: str | None
+    payout: float | None
+    reason: str | None
+    attempts: int
+    model_calls_count: int
+    input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int
+    cached_tokens: int
+    total_tokens: int
+    cost_usd: float
+    work_duration_seconds: float
+    started_at: str | None
+    finished_at: str | None
+    handler_decision: str | None
+    handler_payout: float | None
+    handler_reason: str | None
+    decision_match: bool | None
+    is_right: bool | None
+    mistake_cost: float | None
+    mistake_type: str | None
+
+
+class AgentRunSummary(BaseModel):
+    """Summary of one dispatch or evaluation run with aggregated tracking metrics."""
+
+    run_id: str
+    kind: str
+    status: str
+    dataset: str | None
+    tiny_only: bool
+    concurrency: int
+    model_name: str
+    reasoning_effort: str
+    claim_count: int
+    completed_count: int
+    approved_count: int
+    declined_count: int
+    referred_count: int
+    waiting_sign_off_count: int
+    left_for_handler_count: int
+    in_progress_count: int
+    total_model_calls: int
+    total_input_tokens: int
+    total_output_tokens: int
+    total_reasoning_tokens: int
+    total_cached_tokens: int
+    total_tokens: int
+    total_cost_usd: float
+    avg_cost_per_claim_usd: float
+    min_cost_per_claim_usd: float
+    max_cost_per_claim_usd: float
+    wall_duration_seconds: float
+    sum_claim_duration_seconds: float
+    avg_claim_duration_seconds: float
+    min_claim_duration_seconds: float
+    max_claim_duration_seconds: float
+    decision_accuracy: float | None
+    accuracy: float | None
+    cost_of_mistakes: float | None
+    straight_through_rate: float | None
+    cohens_kappa: float | None
+    precision_approve: float | None
+    recall_approve: float | None
+    started_at: str
+    finished_at: str | None
+
+
+class AgentRunDetail(AgentRunSummary):
+    """Full run record including per-claim statuses and deterministic summary."""
+
+    claims: list[RunClaimDetail]
+    summary: DispatchSummary
+
+
+class StopRunningRunsResponse(BaseModel):
+    """Response listing stale running runs marked stopped."""
+
+    stopped_run_ids: list[str]
 
 
 class PayoutLine(BaseModel):

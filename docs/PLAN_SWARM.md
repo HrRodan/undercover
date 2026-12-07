@@ -142,12 +142,12 @@ Connects the new LangGraph dispatcher to the Backend REST API and standalone Age
 Keeping the Agent Service as the single owner of active run mutual exclusion (`409`) and background execution matches `docs/SWARM.md` ("The backend asks it through `backend/agent_client.py`, passing N and the set in the call, and writes nothing the service needs before it"). When the Agent Service starts after a crash (`kill -9`), marking stale `"running"` runs as `"stopped"` ensures accurate UI state, while leaving mid-flight `in_progress` claims untouched lets the next Dispatch (`N=25`) seamlessly carry them on as the same attempts. Computing the dispatch summary and cost/time aggregates directly from Postgres/SQLite guarantees zero extra LLM spend and 100% factual accuracy.
 
 #### Success Criteria
-- [ ] `POST /api/dispatches/start` with `{"concurrency": 3}` reaches the Agent Service with `concurrency=3`; returns `409` if a dispatch or evaluation is already running, and `503` with a clear message if the Agent Service is offline.
-- [ ] Starting a dispatch creates a row in `agent_runs` (`kind="dispatch"`, `status="running"`, `concurrency=N`, `model_name`, `reasoning_effort`) and records each worked claim in `agent_run_claims`.
-- [ ] When the dispatch finishes, `GET /api/runs/{run_id}` returns deterministic counts (`approved`, `declined`, `referred`), list of payouts waiting for sign-off, claims left for handler or still in progress, and aggregated cost/tokens/time (total, avg, min, max, wall-clock, sum-of-claims).
-- [ ] Restarting the Agent Service marks any `"running"` run as `"stopped"` and resumes only claims with resolved Handler Inbox responses (leaving mid-flight `in_progress` claims ready for the next dispatch).
-- [ ] `POST /api/claims/stop-all` cleanly stops an active dispatch and marks it `"stopped"`.
-- [ ] `npm run check:python` passes with `>= 80%` coverage.
+- [x] `POST /api/dispatches/start` with `{"concurrency": 3}` reaches the Agent Service with `concurrency=3`; returns `409` if a dispatch or evaluation is already running, and `503` with a clear message if the Agent Service is offline.
+- [x] Starting a dispatch creates a row in `agent_runs` (`kind="dispatch"`, `status="running"`, `concurrency=N`, `model_name`, `reasoning_effort`) and records each worked claim in `agent_run_claims`.
+- [x] When the dispatch finishes, `GET /api/runs/{run_id}` returns deterministic counts (`approved`, `declined`, `referred`), list of payouts waiting for sign-off, claims left for handler or still in progress, and aggregated cost/tokens/time (total, avg, min, max, wall-clock, sum-of-claims).
+- [x] Restarting the Agent Service marks any `"running"` run as `"stopped"` and resumes only claims with resolved Handler Inbox responses (leaving mid-flight `in_progress` claims ready for the next dispatch).
+- [x] `POST /api/claims/stop-all` cleanly stops an active dispatch and marks it `"stopped"`.
+- [x] `npm run check:python` passes with `>= 80%` coverage.
 
 ---
 

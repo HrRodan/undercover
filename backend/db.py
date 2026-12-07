@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from backend import documents, telemetry
+from backend import documents, runs, telemetry
 from backend.config import (
     DEFAULT_DATA_DIR,
     get_backend_config,
@@ -48,12 +48,15 @@ from backend.queries import (
     list_payments,
 )
 from backend.schemas import (
+    AgentRunDetail,
+    AgentRunSummary,
     AggregateMetricsSummary,
     ClaimDetail,
     ClaimModelCallDetail,
     ClaimsManualResponse,
     ClaimSummary,
     ClaimWorkSegmentDetail,
+    CreateRunRequest,
     DecisionRequest,
     DocumentSectionDetail,
     DocumentSectionSummary,
@@ -510,6 +513,38 @@ def list_claim_model_calls(
 def get_metrics_summary(session: Session) -> AggregateMetricsSummary:
     """Return aggregated cost, token, and time metrics across operational claims."""
     return telemetry.get_metrics_summary(session)
+
+
+def create_agent_run(session: Session, payload: CreateRunRequest) -> AgentRunDetail:
+    """Create a persisted dispatch or evaluation run record."""
+    return runs.create_run(session, payload, _WRITE_LOCK)
+
+
+def register_agent_run_claims(
+    session: Session, run_id: str, claim_ids: list[str]
+) -> AgentRunDetail:
+    """Idempotently register claims against an existing run."""
+    return runs.register_run_claims(session, run_id, claim_ids, _WRITE_LOCK)
+
+
+def finish_agent_run(session: Session, run_id: str, status: str) -> AgentRunDetail:
+    """Finalize a run's aggregates and terminal status."""
+    return runs.finish_run(session, run_id, status, _WRITE_LOCK)
+
+
+def get_agent_run_detail(session: Session, run_id: str) -> AgentRunDetail:
+    """Return full details and deterministic summary for one run."""
+    return runs.get_run_detail(session, run_id, _WRITE_LOCK)
+
+
+def list_agent_runs(session: Session, kind: str | None = None) -> list[AgentRunSummary]:
+    """Return runs newest first, optionally filtered by kind."""
+    return runs.list_runs(session, kind=kind)
+
+
+def stop_running_agent_runs(session: Session) -> list[str]:
+    """Mark every currently running dispatch or evaluation as stopped."""
+    return runs.stop_running_runs(session, _WRITE_LOCK)
 
 
 def record_step(session: Session, claim_id: str, message: str) -> ClaimDetail:
