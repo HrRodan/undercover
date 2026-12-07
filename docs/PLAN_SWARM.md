@@ -226,13 +226,13 @@ Extends the offline Playwright E2E suite to cover dispatches with `N`, evaluatio
 Separating deterministic offline Playwright E2E checks (backed by SQLite + stub Agent Service) from live verification ensures `npm run check` stays fast, free, and 100% network-independent, while the single seeded live run proves real 25-way concurrency, crash recovery across `kill -9`, `<= 12` Supabase Postgres connections, accurate OpenRouter cost/time tracking, Scoreboard scoring, and Langfuse run-tag grouping.
 
 #### Success Criteria
-- [ ] Offline full check: `npm run check` (`check:python`, `check:ts`, `e2e`) passes completely with `.env` temporarily moved out of the way.
-- [ ] Interactive browser check with `playwright-cli` confirms clean layout, light/dark contrast, zero horizontal overflow, and zero console/page errors across Claims Workspace, Dispatch Panel, Claim Detail telemetry, Handler Inbox, Payouts Ledger, Scoreboard, and Agent Instructions.
-- [ ] Live verification (after one `npm run seed`, with `npm run dev` and default `openai/gpt-6-luna` / `low`):
+- [x] Offline full check: `npm run check` (`check:python`, `check:ts`, `e2e`) passes completely with `.env` temporarily moved out of the way.
+- [x] Interactive browser check with `playwright-cli` confirms clean layout, light/dark contrast, zero horizontal overflow, and zero console/page errors across Claims Workspace, Dispatch Panel, Claim Detail telemetry, Handler Inbox, Payouts Ledger, Scoreboard, and Agent Instructions.
+- [x] Live verification (after one `npm run seed`, with `npm run dev` and default `openai/gpt-6-luna` / `low`):
   - Start a dispatch at `N=3`, kill all processes on port `8002` with `kill -9`, restart `npm run dev` -> stale run is marked `"stopped"`.
   - Start a dispatch at `N=25` -> carries on claims left `in_progress` as the same attempts and works the remaining waiting claims at up to 25 concurrent workers (verified by overlapping `started_at` timestamps and wall-clock time well below sum of claim durations; per-claim fresh duration comparable to `N=3`).
   - Claims held for sign-off wait cleanly, and signing off pays within 5 seconds without counting the human wait in `work_duration_seconds`.
   - Zero claims fail for database connections, and Supabase `pg_stat_activity` (via Supabase MCP) shows `<= 12` connections for user `postgres` during the `N=25` dispatch.
   - Run an evaluation of `eval` (Full 25, `N=25`) and `held_out` (`tiny` 5, `N=5`) -> both appear on Scoreboard with every measure, and operational queue counts are unchanged before and after.
   - Query Langfuse API by the `N=25` dispatch's `run_id` tag -> all claims from the dispatch are found together.
-- [ ] `docs/SPEC.md`, `docs/TECH_STACK.md`, `docs/PROCESS.md`, `docs/CODE_STANDARDS.md`, and `docs/STATUS.md` accurately reflect the finished system.
+- [x] `docs/SPEC.md`, `docs/TECH_STACK.md`, `docs/PROCESS.md`, `docs/CODE_STANDARDS.md`, and `docs/STATUS.md` accurately reflect the finished system.

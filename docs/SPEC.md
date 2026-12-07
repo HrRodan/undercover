@@ -6,25 +6,28 @@ From the head of claims operations at UnderCover Travel Insurance.
 
 UnderCover sells travel insurance on three plans: Economy, Premium and First. Our claims handlers work through a queue of 75 claims spanning standard, hard, and complex scenarios. For each claim, a handler reads the customer's story and documents and checks them against the policy, the policy wording, and our claims handling manual. Then they approve the claim with a payout, decline it or refer it. A claim is referred when it needs someone's judgment or more information, as the claims manual explains.
 
-## The UnderCover Claim Agent
+## The UnderCover Claim Agent & Swarm Dispatcher
 
-We want our AI agent, the UnderCover Claim Agent, to work claims directly in parallel (up to 25 claims at once), with durable state that survives restarts and waits cleanly for handlers whenever human input is required. For each claim it should:
+We want our AI agent, the UnderCover Claim Agent, driven by a deterministic, model-free Swarm Dispatcher (`agent/dispatcher.py`), to work every in-progress and waiting claim (oldest submitted first) with up to `N` claim agents concurrently (`1` to `25`, defaulting to `3`). Each claim runs with durable state that survives restarts, resumes mid-flight claims as the same attempt, retries rate limits and timeouts cleanly without double decisions or double payouts, and waits cleanly for handlers whenever human input is required. For each claim the Claim Agent should:
 
 - read the claim, the customer's policy and claim history, deterministic pre-checks, the policy wording, the claims manual, and external facts from our knowledge base
 - ask a handler a clarification question in the Handler Inbox if a genuine ambiguity arises
 - work out the exact payout using UnderCover's deterministic payout tool when it approves
 - approve, decline or refer the claim and explain the decision in two or three sentences, along with the relevant section of the policy
+- record OpenRouter token usage, model cost (`usage.cost`), and active work time (excluding any wait for a handler's sign-off) per model call and per claim
 - pause in the Handler Inbox when an approved payout exceeds $1,000, and resume immediately when a handler responds (approving and issuing payment, re-evaluating with handler feedback if sent back, or closing declined)
 
 Our goal is to handle claims straight through, as accurately as our handlers do, while never losing progress or paying a claim twice.
 
 ## What the team needs to see
 
-- An executive overview of all 75 claims: completion progress, active parallel workers (up to 25), pending Handler Inbox count, decision mix, and total USD paid.
-- The searchable, filterable 75-claim queue (by status and difficulty tier) with checkboxes to run or reset individual claims, selected groups, or batches in parallel.
+- An executive overview of all 75 operational claims: completion progress, active parallel workers (up to 25), pending Handler Inbox count, decision mix, total USD paid, and aggregated telemetry (total/avg/max LLM cost, total tokens, and avg/max active claim work time).
+- The searchable, filterable 75-claim queue (by status and difficulty tier) with a concurrency selector `N` (`1..25`, default `3`), `Start Dispatch` (refusing overlapping runs with clear feedback and showing offline status if the Agent Service is down), plus checkboxes to run or reset individual claims, selected groups, or batches.
+- A live **Dispatch Run Panel** displaying each claim in the active or most recent dispatch, run cost and time totals (total/avg/max cost, wall-clock vs. sum-of-claims time), and a deterministic database-built summary (approved, declined, referred, pending sign-offs, left for handler, and still in progress).
+- A **Scoreboard** page where handlers launch isolated evaluations (`N` from `1` to `25`) on labelled sets (`eval`, `held_out`, `harder`, `even_harder`, full 25 or 5 `tiny` claims), compare runs newest-first across `decision_accuracy`, `accuracy`, `cost_of_mistakes`, `straight_through`, model cost per claim, time per claim, and total run time, spot misses beside handler decisions, and open read-only evaluation copy pages (with full story, steps, and telemetry, and no sign-off form).
 - A dedicated Handler Inbox where uniquely identified handlers can review over-limit payout approvals (Approve & Pay, Send Back to Agent, or Decline Claim with optional notes) and answer clarification questions from the Claim Agent.
 - A single-payout Ledger backed by Supabase Postgres showing every payment, who authorized it, any handler note, and when it was paid.
-- Each claim in full, with the agent's decision, its reasons, handler notes and audit history, the sections of the policy wording and claims manual it read, and step-by-step live activity.
+- Each claim in full, with the agent's decision, its reasons, **Execution & Cost Telemetry** (per-claim total/avg/max cost, tokens, active work time excluding human waits, and per-call breakdown), handler notes and audit history, the sections of the policy wording and claims manual it read, and step-by-step live activity.
 - The Claim Agent's instructions, policy wording, and claims handling manual, read only.
 
 ## Rules
@@ -37,7 +40,7 @@ Our goal is to handle claims straight through, as accurately as our handlers do,
 
 ## Our records
 
-Everything is seeded from `data/` into Supabase Postgres (in the `undercover` schema) and local SQLite in offline tests: all 75 operational claims (`claims.json`, `evals/harder/claims.json`, `evals/even_harder/claims.json`), 100 policies, 99 customers, 3 plans and 3 add-ons, 5 named handlers, company settings, the policy wording, and the claims manual. Ground-truth `decisions.json` files, `held_out_claims.json`, and `data/security/` are never loaded into the operational database.
+Everything is seeded from `data/` into Supabase Postgres (in the `undercover` schema) and local SQLite in offline tests: all 75 operational claims (`claims.json`, `evals/harder/claims.json`, `evals/even_harder/claims.json`), 100 policies, 99 customers, 3 plans and 3 add-ons, 5 named handlers, company settings, the policy wording, and the claims manual. Labelled evaluation templates (`eval`, `held_out`, `harder`, `even_harder`) and handler answer keys are seeded into isolated tables (`eval_claim_templates`, `eval_answer_keys`) used strictly by the backend evaluation scorer and never readable by claim operations or the agent. Per-claim and aggregated telemetry (`claim_model_calls`, `claim_work_segments`, `agent_runs`, `agent_run_claims`) are persisted alongside operational claims. `data/security/` is never loaded.
 
 ## Not for now
 

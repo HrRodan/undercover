@@ -231,10 +231,7 @@ export function App() {
     concurrency: number,
   ) => {
     runDispatch(async () => {
-      const accepted = await startEvaluation(dataset, tinyOnly, concurrency);
-      if (accepted.run_id) {
-        await data.selectEvaluation(accepted.run_id);
-      }
+      await startEvaluation(dataset, tinyOnly, concurrency);
     }, "Failed to start evaluation");
   };
 

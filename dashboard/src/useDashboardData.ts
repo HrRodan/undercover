@@ -104,11 +104,29 @@ function pickLatestDispatchId(
   runsData: AgentRunSummary[],
   statusData: AgentStatusResponse | null,
 ): string | null {
-  if (statusData?.active_run_kind === "dispatch" && statusData.active_run_id) {
+  if (
+    statusData?.active_run_kind === "dispatch" &&
+    statusData.active_run_id &&
+    runsData.some((r) => r.run_id === statusData.active_run_id)
+  ) {
     return statusData.active_run_id;
   }
   const latest = runsData.find((r) => r.kind === "dispatch");
   return latest ? latest.run_id : null;
+}
+
+function pickTargetEvalId(
+  evalsData: AgentRunSummary[] | null,
+  currentEvalId: string | null,
+): string | null {
+  if (!evalsData || evalsData.length === 0) return null;
+  if (
+    currentEvalId !== null &&
+    evalsData.some((e) => e.run_id === currentEvalId)
+  ) {
+    return currentEvalId;
+  }
+  return evalsData[0].run_id;
 }
 
 async function fetchLiveSnapshot(
@@ -139,9 +157,7 @@ async function fetchLiveSnapshot(
   const dispatchId = runsData
     ? pickLatestDispatchId(runsData, statusData)
     : null;
-  const evalId =
-    currentEvalId ??
-    (evalsData && evalsData.length > 0 ? evalsData[0].run_id : null);
+  const evalId = pickTargetEvalId(evalsData, currentEvalId);
   const [dispatchDetail, evalDetail] = await Promise.all([
     dispatchId ? fetchRunDetail(dispatchId).catch(() => null) : null,
     evalId ? fetchEvaluationDetail(evalId).catch(() => null) : null,

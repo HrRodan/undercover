@@ -9,6 +9,7 @@ const BASE_ENV: Record<string, string> = Object.fromEntries(
 export default defineConfig({
   testDir: "e2e",
   outputDir: "e2e/test-results",
+  workers: 1,
   reporter: "list",
   use: {
     baseURL: "http://localhost:5173",

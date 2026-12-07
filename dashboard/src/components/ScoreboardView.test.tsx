@@ -152,12 +152,18 @@ describe("Swarm Dispatch Panel, Per-Claim Telemetry & Scoreboard", () => {
 
     // Click CLM-1003 to inspect Execution & Cost Telemetry
     const queue = screen.getByLabelText("Claims Queue");
-    fireEvent.click(within(queue).getByRole("button", { name: "CLM-1003" }));
+    const dispatchPanel = screen.getByLabelText("Dispatch Run Status");
+    fireEvent.click(
+      within(dispatchPanel).getByRole("button", { name: "CLM-1003" }),
+    );
     await waitFor(() => {
       const telemetry = screen.getByLabelText("Execution & Cost Telemetry");
       expect(telemetry).toBeTruthy();
       expect(within(telemetry).getByText(/\$0\.0042/)).toBeTruthy();
     });
+    expect(
+      within(queue).getByRole("button", { name: "CLM-1003" }),
+    ).toBeTruthy();
   });
 
   it("displays 409 conflict message when a dispatch is already running", async () => {
@@ -195,6 +201,14 @@ describe("Swarm Dispatch Panel, Per-Claim Telemetry & Scoreboard", () => {
       expect(screen.getAllByText("EVL-20261207-001").length).toBeGreaterThan(0);
       expect(screen.getByText("Wrongful decline")).toBeTruthy();
       expect(screen.getByText("1 misses")).toBeTruthy();
+    });
+
+    // Click evaluation row button to load details explicitly
+    fireEvent.click(screen.getByRole("button", { name: "EVL-20261207-001" }));
+    await waitFor(() => {
+      expect(
+        calls.some((c) => c.url === "/api/evaluations/EVL-20261207-001"),
+      ).toBe(true);
     });
 
     // Select Held-Out Set, Whole Set (25), N=10 and launch evaluation

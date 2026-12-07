@@ -4,11 +4,13 @@
 
 `uv sync` and `npm install` at the repo root install all dependencies, including the `lefthook` git pre-commit hook. `npm run seed` initializes and seeds Supabase Postgres (in the `undercover` schema when `DATABASE_URL` is in `.env`) or local SQLite. `npm run dev` starts the backend (`:8000`), the parallel Agent Service (`:8002`), and the dashboard (`:5173`) concurrently with `.env` loaded.
 
-`npm run check` runs the full offline verification suite (requiring no `.env`, Supabase, Langfuse, or OpenRouter network access):
+`npm run check` runs the full offline verification suite (requiring no `.env`, Supabase, Langfuse, or OpenRouter network access — verified with `.env` moved out of the way):
 
 - **Python (`npm run check:python`)**: `ruff format --check`, `ruff check`, `pyright`, and `pytest` with `>= 80%` coverage across `backend/` and `agent/`
 - **TypeScript (`npm run check:ts`)**: `prettier --check`, `eslint`, `tsc`, and `vitest` with `>= 80%` coverage in `dashboard/`
-- **End-to-End (`npm run e2e`)**: Playwright tests (`@playwright/test`) in `e2e/`
+- **End-to-End (`npm run e2e`)**: Playwright tests (`@playwright/test`) in `e2e/` (`e2e/health.spec.ts` and `e2e/swarm.spec.ts`)
+
+Live model verification (against Supabase Postgres, OpenRouter `openai/gpt-6-luna`, and Langfuse) replaces the older five-claim cap with one seeded swarm verification sequence (`N=3` dispatch -> `kill -9` on port `8002` -> restart -> `N=25` recovery & concurrency check + `<= 12` Postgres connections + Scoreboard `eval` full `N=25` and `held_out` `tiny` `N=5` evaluations + Langfuse `run_id` tag query).
 
 The pre-commit hook runs format, lint, type, and unit test checks automatically on every commit.
 
