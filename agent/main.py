@@ -17,7 +17,7 @@ from langgraph.types import Command
 from pydantic import SecretStr
 
 from agent.cancellation import ClaimCancelledError, get_cancel_token
-from agent.checkpointer import get_checkpointer
+from agent.checkpointer import new_checkpointer
 from agent.config import get_agent_config
 from agent.graph import (
     ClaimDecision,
@@ -63,6 +63,7 @@ __all__ = [
     "resume_claim",
     "run",
     "run_claim_with_metrics",
+    "work_claim_for_run",
 ]
 
 
@@ -196,6 +197,8 @@ def _build_trace_spec(
         f"reasoning:{effort_label}",
         *options.tags,
     ]
+    if options.run_id and options.run_id not in tags:
+        tags.append(options.run_id)
     metadata: dict[str, Any] = {
         "claim_id": claim_id,
         "thread_id": thread_id,
@@ -204,6 +207,8 @@ def _build_trace_spec(
         "reasoning_effort": effort_label,
         **options.extra_metadata,
     }
+    if options.run_id:
+        metadata["run_id"] = options.run_id
     return TraceSpec(
         name=f"claim-agent ({phase}): {claim_id}",
         as_type="agent",
@@ -225,6 +230,7 @@ class ClaimRunOptions:
     parent_config: RunnableConfig | None = None
     trace_options: ClaimTraceOptions | None = None
     run_id: str | None = None
+    is_eval: bool = False
 
 
 def _current_attempt_number(claim_id: str) -> int:
@@ -272,6 +278,44 @@ def _classify_error_outcome(exc: Exception) -> str:
     return "failed"
 
 
+def _resolve_active_llm(
+    opts: ClaimRunOptions,
+    timeout_seconds: int,
+) -> tuple[BaseChatModel, httpx.Client | None]:
+    """Return the LLM and optional managed HTTP client bound to cancel_token."""
+    if opts.llm is not None:
+        return opts.llm, None
+    managed_client = httpx.Client(timeout=timeout_seconds)
+    cancel_token = get_cancel_token()
+    if cancel_token is not None:
+        cancel_token.register_client(managed_client)
+    return model(http_client=managed_client), managed_client
+
+
+def _resolve_trace_options(
+    opts: ClaimRunOptions,
+) -> tuple[ClaimTraceOptions, str | None]:
+    """Merge run_id from ClaimRunOptions and ClaimTraceOptions consistently."""
+    base = opts.trace_options or ClaimTraceOptions(
+        is_nested=opts.parent_config is not None
+    )
+    effective_run_id = opts.run_id if opts.run_id is not None else base.run_id
+    if base.run_id == effective_run_id:
+        return base, effective_run_id
+    return (
+        ClaimTraceOptions(
+            session_id=base.session_id,
+            user_id=base.user_id,
+            tags=list(base.tags),
+            extra_metadata=dict(base.extra_metadata),
+            is_nested=base.is_nested,
+            flush=base.flush,
+            run_id=effective_run_id,
+        ),
+        effective_run_id,
+    )
+
+
 def _invoke_claim_graph(
     claim_id: str,
     thread_id: str,
@@ -281,39 +325,39 @@ def _invoke_claim_graph(
 ) -> ClaimRunMetrics:
     """Run or resume the compiled claim graph with durability='sync' and tracing."""
     opts = run_options or ClaimRunOptions()
-    options = opts.trace_options or ClaimTraceOptions(
-        is_nested=opts.parent_config is not None
-    )
     cfg = get_agent_config()
-    saver = opts.checkpointer or get_checkpointer()
-    managed_http_client: httpx.Client | None = None
+    saver = opts.checkpointer or new_checkpointer()
     cancel_token = get_cancel_token()
-    if opts.llm is not None:
-        active_llm: BaseChatModel = opts.llm
-    else:
-        managed_http_client = httpx.Client(timeout=cfg.model_timeout_seconds)
-        if cancel_token is not None:
-            cancel_token.register_client(managed_http_client)
-        active_llm = model(http_client=managed_http_client)
-    effective_run_id = opts.run_id if opts.run_id is not None else options.run_id
+    active_llm, managed_http_client = _resolve_active_llm(
+        opts, cfg.model_timeout_seconds
+    )
+    effective_trace_opts, effective_run_id = _resolve_trace_options(opts)
     telemetry_ctx = RunTelemetryContext(
         run_id=effective_run_id,
         attempt_number=_current_attempt_number(claim_id),
         phase=phase,
         model_name=cfg.claim_model_name,
         reasoning_effort=cfg.claim_reasoning_effort or "none",
+        is_eval=opts.is_eval,
     )
     graph = build_claim_graph(active_llm, saver, telemetry_ctx=telemetry_ctx)
-    trace_spec = _build_trace_spec(claim_id, thread_id, phase, options)
+    trace_spec = _build_trace_spec(claim_id, thread_id, phase, effective_trace_opts)
     started_at = datetime.now(UTC).isoformat()
     started = time.perf_counter()
 
     try:
         with traced_span(trace_spec) as observation:
+            invoke_metadata: dict[str, Any] = {
+                "claim_id": claim_id,
+                "thread_id": thread_id,
+                "langfuse_tags": list(trace_spec.tags),
+            }
+            if effective_run_id:
+                invoke_metadata["run_id"] = effective_run_id
             invoke_config: RunnableConfig = {
                 "run_name": f"undercover_claim_{phase}_{claim_id}",
                 "tags": trace_spec.tags,
-                "metadata": {"claim_id": claim_id, "thread_id": thread_id},
+                "metadata": invoke_metadata,
                 "recursion_limit": cfg.recursion_limit,
                 "configurable": {"thread_id": thread_id},
             }
@@ -383,7 +427,7 @@ def _invoke_claim_graph(
             if cancel_token is not None:
                 cancel_token.unregister_client(managed_http_client)
             managed_http_client.close()
-        if options.flush:
+        if effective_trace_opts.flush:
             flush_traces()
 
 
@@ -397,7 +441,7 @@ def run_claim_with_metrics(
 ) -> ClaimRunMetrics:
     """Start or recover a claim in the durable LangGraph workflow and return metrics."""
     effective_thread = thread_id or claim_id
-    saver = checkpointer or get_checkpointer()
+    saver = checkpointer or new_checkpointer()
     opts = ClaimRunOptions(
         llm=llm,
         checkpointer=saver,
@@ -405,6 +449,50 @@ def run_claim_with_metrics(
         run_id=trace_options.run_id if trace_options is not None else None,
     )
     graph = build_claim_graph(llm or model(), saver)
+    state_cfg: RunnableConfig = {"configurable": {"thread_id": effective_thread}}
+    existing = graph.get_state(state_cfg)
+    if existing.next and not existing.interrupts:
+        return _invoke_claim_graph(claim_id, effective_thread, None, "recover", opts)
+    return _invoke_claim_graph(
+        claim_id, effective_thread, {"claim_id": claim_id}, "run", opts
+    )
+
+
+def work_claim_for_run(
+    claim_id: str,
+    *,
+    run_id: str | None = None,
+    is_eval: bool = False,
+    run_options: ClaimRunOptions | None = None,
+) -> ClaimRunMetrics:
+    """Single harness entry point for the dispatcher to start or resume a claim."""
+    base_opts = run_options or ClaimRunOptions()
+    snapshot = _fetch_claim_snapshot(claim_id)
+    effective_thread = str((snapshot or {}).get("thread_id") or claim_id)
+    saver = base_opts.checkpointer or new_checkpointer()
+    base_trace = base_opts.trace_options or ClaimTraceOptions()
+    tags = list(base_trace.tags)
+    kind_tag = "evaluation" if is_eval else "dispatch"
+    if kind_tag not in tags:
+        tags.append(kind_tag)
+    trace_opts = ClaimTraceOptions(
+        session_id=base_trace.session_id,
+        user_id=base_trace.user_id,
+        tags=tags,
+        extra_metadata=dict(base_trace.extra_metadata),
+        is_nested=base_trace.is_nested,
+        flush=True,
+        run_id=run_id if run_id is not None else base_trace.run_id,
+    )
+    opts = ClaimRunOptions(
+        llm=base_opts.llm,
+        checkpointer=saver,
+        parent_config=base_opts.parent_config,
+        trace_options=trace_opts,
+        run_id=trace_opts.run_id,
+        is_eval=is_eval or base_opts.is_eval,
+    )
+    graph = build_claim_graph(opts.llm or model(), saver)
     state_cfg: RunnableConfig = {"configurable": {"thread_id": effective_thread}}
     existing = graph.get_state(state_cfg)
     if existing.next and not existing.interrupts:
@@ -441,7 +529,7 @@ def recover_claim(
     """Continue a claim from its last saved checkpoint if interrupted mid-flight."""
     effective_thread = thread_id or claim_id
     opts = run_options or ClaimRunOptions()
-    saver = opts.checkpointer or get_checkpointer()
+    saver = opts.checkpointer or new_checkpointer()
     graph = build_claim_graph(opts.llm or model(), saver)
     state_cfg: RunnableConfig = {"configurable": {"thread_id": effective_thread}}
     snapshot = graph.get_state(state_cfg)

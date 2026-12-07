@@ -20,7 +20,7 @@ _LOCK = threading.Lock()
 _STATE: dict[str, Any] = {
     "key": None,
     "pool": None,
-    "checkpointer": None,
+    "memory_saver": None,
 }
 
 
@@ -32,12 +32,12 @@ def _safe_schema(name: str) -> str:
     return cleaned
 
 
-def _create_postgres_checkpointer(
+def _create_postgres_pool(
     database_url: str,
     schema: str,
     pool_size: int,
-) -> tuple[ConnectionPool[psycopg.Connection[DictRow]], PostgresSaver]:
-    """Create a bounded synchronous Postgres ConnectionPool and PostgresSaver."""
+) -> ConnectionPool[psycopg.Connection[DictRow]]:
+    """Create a bounded synchronous Postgres ConnectionPool and set up tables once."""
     safe_schema = _safe_schema(schema)
     with psycopg.Connection[DictRow].connect(
         database_url,
@@ -66,13 +66,12 @@ def _create_postgres_checkpointer(
         },
         open=True,
     )
-    saver = PostgresSaver(pool)
-    saver.setup()
-    return pool, saver
+    PostgresSaver(pool).setup()
+    return pool
 
 
-def get_checkpointer() -> BaseCheckpointSaver[Any]:
-    """Return the process-wide LangGraph checkpointer (PostgresSaver or InMemory)."""
+def new_checkpointer() -> BaseCheckpointSaver[Any]:
+    """Return a fresh PostgresSaver on the shared pool (or shared InMemorySaver)."""
     cfg = get_agent_config()
     target_key = (
         f"pg:{cfg.database_url}:{cfg.database_schema}:{cfg.checkpointer_pool_size}"
@@ -80,28 +79,39 @@ def get_checkpointer() -> BaseCheckpointSaver[Any]:
         else "memory"
     )
     with _LOCK:
-        if _STATE["checkpointer"] is not None and _STATE["key"] == target_key:
-            saver: BaseCheckpointSaver[Any] = _STATE["checkpointer"]
-            return saver
+        if _STATE["key"] != target_key:
+            old_pool = _STATE["pool"]
+            if old_pool is not None:
+                old_pool.close()
+            _STATE["pool"] = None
+            _STATE["memory_saver"] = None
 
-        old_pool = _STATE["pool"]
-        if old_pool is not None:
-            old_pool.close()
-        _STATE["pool"] = None
+            if cfg.database_url:
+                _STATE["pool"] = _create_postgres_pool(
+                    cfg.database_url,
+                    cfg.database_schema,
+                    cfg.checkpointer_pool_size,
+                )
+            else:
+                _STATE["memory_saver"] = InMemorySaver()
+            _STATE["key"] = target_key
 
-        if cfg.database_url:
-            pool, pg_saver = _create_postgres_checkpointer(
-                cfg.database_url,
-                cfg.database_schema,
-                cfg.checkpointer_pool_size,
-            )
-            _STATE["pool"] = pool
-            _STATE["checkpointer"] = pg_saver
-        else:
-            _STATE["checkpointer"] = InMemorySaver()
-        _STATE["key"] = target_key
-        result: BaseCheckpointSaver[Any] = _STATE["checkpointer"]
-        return result
+        pool: ConnectionPool[psycopg.Connection[DictRow]] | None = _STATE["pool"]
+        if pool is not None:
+            # Each claim run gets its own PostgresSaver instance so concurrent
+            # workers do not serialize behind PostgresSaver.lock while still
+            # sharing the bounded 4-connection pool.
+            return PostgresSaver(pool)
+        memory_saver = _STATE["memory_saver"]
+        if not isinstance(memory_saver, BaseCheckpointSaver):
+            memory_saver = InMemorySaver()
+            _STATE["memory_saver"] = memory_saver
+        return memory_saver
+
+
+def get_checkpointer() -> BaseCheckpointSaver[Any]:
+    """Return a per-run PostgresSaver on the shared pool or the offline saver."""
+    return new_checkpointer()
 
 
 def delete_thread(
@@ -109,7 +119,7 @@ def delete_thread(
     checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> None:
     """Delete all saved checkpoints for the given LangGraph thread ID."""
-    saver = checkpointer or get_checkpointer()
+    saver = checkpointer or new_checkpointer()
     saver.delete_thread(thread_id)
 
 
@@ -118,7 +128,7 @@ def close_checkpointer() -> None:
     with _LOCK:
         pool = _STATE["pool"]
         _STATE["pool"] = None
-        _STATE["checkpointer"] = None
+        _STATE["memory_saver"] = None
         _STATE["key"] = None
     if pool is not None:
         pool.close()

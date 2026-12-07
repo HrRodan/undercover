@@ -112,16 +112,16 @@ Eliminates the `PostgresSaver.lock` bottleneck by creating a fresh `PostgresSave
 Building `agent/dispatcher.py` as a LangGraph `StateGraph` with `Send` + `max_concurrency=N` matches `labs/week2day4.ipynb` and `docs/SWARM.md` cleanly. Funneling every worker through a single harness function (`work_claim_for_run`) establishes the exact abstraction boundary needed later for Week 3 AgentCore Runtime. Letting `ModelRateLimitError` and `ModelTimeoutError` propagate to LangGraph's `RetryPolicy` ensures a rate-limited claim resumes from its last saved Postgres checkpoint as the **same attempt** without losing prior tool/LLM work or duplicating decisions/payments; if retries still exhaust, `error_handler` leaves the claim `in_progress` without aborting the swarm.
 
 #### Success Criteria
-- [ ] `agent/checkpointer.py` creates distinct `PostgresSaver` instances sharing one `ConnectionPool(max_size=4)` (verified in unit tests).
-- [ ] Unit tests in `agent/tests/test_dispatcher.py` on a stub model verify:
+- [x] `agent/checkpointer.py` creates distinct `PostgresSaver` instances sharing one `ConnectionPool(max_size=4)` (verified in unit tests).
+- [x] Unit tests in `agent/tests/test_dispatcher.py` on a stub model verify:
   - Peak concurrent claims running at once never exceeds `N` (tested for `N=1`, `N=3`, and `N=5` with overlapping timestamps).
   - A claim hitting `ModelRateLimitError` or `ModelTimeoutError` retries via `RetryPolicy` and carries on from its saved checkpoint as the **same attempt** with exactly one decision.
   - When rate-limit/timeout retries are exhausted, `error_handler` leaves the claim `in_progress` and the rest of the dispatch completes normally.
   - A claim raising a non-transient error calls `/fail`, goes back to `waiting`, and is tried **once more in the same dispatch**; a second failure leaves it in `left_for_handler`.
   - A claim currently being resumed by the service after handler sign-off is skipped by a dispatch.
   - Every claim invocation includes `run_id` in Langfuse `tags` and `metadata["langfuse_tags"]` while keeping its per-claim `session_id`.
-- [ ] `uv run -m agent CLM-1001` parses cleanly in CLI tests alongside `--claim` and `--concurrency`.
-- [ ] `npm run check:python` passes cleanly with `>= 80%` coverage.
+- [x] `uv run -m agent CLM-1001` parses cleanly in CLI tests alongside `--claim` and `--concurrency`.
+- [x] `npm run check:python` passes cleanly with `>= 80%` coverage.
 
 ---
 

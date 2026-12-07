@@ -16,6 +16,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Run UnderCover LangGraph Claim Agents directly in parallel."
     )
     parser.add_argument(
+        "claim_id",
+        nargs="?",
+        default=None,
+        help="Optional positional claim ID (such as CLM-1001).",
+    )
+    parser.add_argument(
         "--claim",
         type=str,
         default=None,
@@ -49,6 +55,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def _select_target_claims(args: argparse.Namespace) -> list[str]:
     """Resolve target claim IDs from CLI flags or waiting queue."""
+    if args.claim_id:
+        return [str(args.claim_id).strip()]
     if args.claim:
         return [str(args.claim).strip()]
     if args.claims:

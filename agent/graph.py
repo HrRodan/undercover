@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
+from langchain_core.exceptions import ModelRateLimitError, ModelTimeoutError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -43,6 +44,7 @@ class RunTelemetryContext:
     phase: str = "run"
     model_name: str = ""
     reasoning_effort: str = "none"
+    is_eval: bool = False
     model_calls_count: int = 0
     tool_calls_count: int = 0
     total_cost_usd: float = 0.0
@@ -188,24 +190,11 @@ def _build_initial_context(claim_id: str) -> tuple[str, list[dict[str, Any]]]:
 
 
 def _invoke_with_retries(runnable: Any, messages: list[AnyMessage]) -> Any:
-    """Invoke a LangChain runnable with configured transient retries."""
-    check_cancelled()
-    max_retries = max(1, get_agent_config().model_max_retries)
-    for _ in range(max_retries - 1):
-        check_cancelled()
-        try:
-            return runnable.invoke(messages)
-        except ClaimCancelledError:
-            raise
-        except Exception as exc:
-            token = get_cancel_token()
-            if token is not None and token.is_cancelled():
-                raise ClaimCancelledError("Claim run stopped by handler") from exc
-            _last_err = exc
+    """Invoke a LangChain runnable; let rate-limit and timeout errors propagate."""
     check_cancelled()
     try:
         return runnable.invoke(messages)
-    except ClaimCancelledError:
+    except (ClaimCancelledError, ModelRateLimitError, ModelTimeoutError):
         raise
     except Exception as exc:
         token = get_cancel_token()
