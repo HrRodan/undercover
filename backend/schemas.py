@@ -567,9 +567,10 @@ class AgentStatusResponse(BaseModel):
 
 
 class StartDispatchRequest(BaseModel):
-    """Request body for starting a swarm dispatch with N concurrent claim agents."""
+    """Request body for starting a swarm dispatch with concurrency and claim cap."""
 
     concurrency: int = Field(ge=1, le=25)
+    max_claims: int = Field(ge=1, le=75)
 
 
 class StartRunAcceptedResponse(BaseModel):

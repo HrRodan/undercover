@@ -19,7 +19,7 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
   await expect(
     page.getByRole("heading", { name: "UnderCover", exact: true }),
   ).toBeVisible();
-  await expect(page.getByText("Showing 75 of 75 total claims")).toBeVisible();
+  await expect(page.getByText("Showing 75 of 75 claims")).toBeVisible();
   await expect(page.getByText("0 / 25")).toBeVisible();
   await expect(page.getByRole("button", { name: "CLM-1001" })).toBeVisible();
 
@@ -37,7 +37,7 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
   await page.getByLabel("Select CLM-1001").check();
   await page.getByLabel("Select CLM-1002").check();
   await expect(page.getByText("2 selected")).toBeVisible();
-  await page.getByRole("button", { name: "Run Selected (2)" }).click();
+  await page.getByRole("button", { name: "Run Selected" }).click();
 
   await expect
     .poll(async () => {

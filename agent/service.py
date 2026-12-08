@@ -18,9 +18,10 @@ class StartRunsRequest(BaseModel):
 
 
 class StartDispatchRequest(BaseModel):
-    """Request body starting a swarm dispatch at concurrency N."""
+    """Request body starting a swarm dispatch at concurrency N for up to max_claims."""
 
     concurrency: int = Field(ge=1, le=25)
+    max_claims: int = Field(ge=1, le=75)
 
 
 class StartEvaluationRequest(BaseModel):
@@ -69,9 +70,9 @@ def agent_health() -> dict[str, Any]:
 
 @app.post("/dispatch", operation_id="start_dispatch_run")
 def start_dispatch_run(payload: StartDispatchRequest) -> dict[str, Any]:
-    """Start a background swarm dispatch at concurrency N, refusing if one is active."""
+    """Start a background swarm dispatch, refusing with 409 if one is active."""
     try:
-        return get_runner().start_dispatch(payload.concurrency)
+        return get_runner().start_dispatch(payload.concurrency, payload.max_claims)
     except ActiveRunConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

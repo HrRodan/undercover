@@ -94,35 +94,35 @@ function EvaluationLauncher({
             setDataset(e.target.value as EvalDatasetName);
           }}
         >
-          <option value="eval">Evaluation Set (25)</option>
-          <option value="held_out">Held-Out Set (25)</option>
-          <option value="harder">Hard Set (25)</option>
-          <option value="even_harder">Complex Set (25)</option>
+          <option value="eval">Evaluation Set</option>
+          <option value="held_out">Held-Out Set</option>
+          <option value="harder">Hard Set</option>
+          <option value="even_harder">Complex Set</option>
         </select>
       </div>
 
       <div className="eval-control-group">
         <label htmlFor="eval-subset-select" className="meta-label">
-          Scope
+          Claims to evaluate
         </label>
         <select
           id="eval-subset-select"
           className="handler-select"
-          aria-label="Evaluation scope"
+          aria-label="Claims to evaluate"
           value={subset}
           disabled={isDispatching}
           onChange={(e) => {
             setSubset(e.target.value as "full" | "tiny");
           }}
         >
-          <option value="full">Whole Set (25 claims)</option>
-          <option value="tiny">Tiny Subset (5 claims)</option>
+          <option value="full">All 25 claims</option>
+          <option value="tiny">Tiny sample (5 claims)</option>
         </select>
       </div>
 
       <div className="eval-control-group">
         <label htmlFor="eval-concurrency-input" className="meta-label">
-          Agents (N)
+          Parallel agents (1–25)
         </label>
         <input
           id="eval-concurrency-input"
@@ -130,7 +130,8 @@ function EvaluationLauncher({
           min={1}
           max={25}
           className="concurrency-input mono-num"
-          aria-label="Evaluation concurrency"
+          aria-label="Parallel agents for evaluation"
+          title="Maximum number of evaluation claims processed simultaneously"
           value={concurrency}
           disabled={isDispatching}
           onChange={(e) => {
@@ -166,6 +167,13 @@ function EvaluationClaimsDetail({
   const missCount = evaluation.claims.filter(
     (c) => c.is_right === false,
   ).length;
+  let missLabel = "All exact";
+  if (missCount === 1) {
+    missLabel = "1 miss";
+  } else if (missCount > 1) {
+    missLabel = `${String(missCount)} misses`;
+  }
+
   return (
     <section
       className="panel"
@@ -174,25 +182,20 @@ function EvaluationClaimsDetail({
       <div className="panel-header">
         <div>
           <h3>
-            <span className="mono-num">{evaluation.run_id}</span> —{" "}
-            {DATASET_LABELS[evaluation.dataset ?? "eval"] ?? evaluation.dataset}{" "}
-            ({evaluation.tiny_only ? "Tiny 5" : "Full 25"})
+            Claim Breakdown —{" "}
+            <span className="mono-num">{evaluation.run_id}</span>
           </h3>
-          <p className="brand-subtitle">
-            {evaluation.model_name} ({evaluation.reasoning_effort}) · N=
-            {String(evaluation.concurrency)} ·{" "}
+          <p className="brand-subtitle mono-num">
             {String(evaluation.claim_count - missCount)}/
             {String(evaluation.claim_count)} exact ·{" "}
-            {formatInt(evaluation.total_tokens)} tokens · Total{" "}
-            {formatCostUsd(evaluation.total_cost_usd)} (Max{" "}
-            {formatCostUsd(evaluation.max_cost_per_claim_usd)}) · Wall{" "}
-            {formatDuration(evaluation.wall_duration_seconds)} (Avg{" "}
-            {formatDuration(evaluation.avg_claim_duration_seconds)}, Max{" "}
-            {formatDuration(evaluation.max_claim_duration_seconds)})
+            {formatInt(evaluation.total_tokens)} tokens · Total cost{" "}
+            {formatCostUsd(evaluation.total_cost_usd)} (max{" "}
+            {formatCostUsd(evaluation.max_cost_per_claim_usd)}) · Max claim time{" "}
+            {formatDuration(evaluation.max_claim_duration_seconds)}
           </p>
         </div>
         <SemanticBadge
-          label={missCount === 0 ? "All exact" : `${String(missCount)} misses`}
+          label={missLabel}
           variant={missCount === 0 ? "emerald" : "rose"}
         />
       </div>
@@ -292,141 +295,145 @@ export function ScoreboardView({
   onInspectEvalClaim,
 }: Readonly<ScoreboardViewProps>) {
   return (
-    <div className="detail-stack">
-      <section className="panel" aria-label="Evaluation Scoreboard">
-        <div className="panel-header">
-          <div>
-            <h2>Scoreboard</h2>
-            <p className="brand-subtitle">
-              Run isolated evaluations through the swarm dispatcher without
-              changing the operational queue.
+    <div className="scoreboard-stage">
+      <div className="detail-stack">
+        <section className="panel" aria-label="Evaluation Scoreboard">
+          <div className="panel-header">
+            <div>
+              <h2>Scoreboard</h2>
+              <p className="brand-subtitle">
+                Run isolated evaluations on labeled claim copies without
+                changing the operational queue.
+              </p>
+            </div>
+            <EvaluationLauncher
+              isDispatching={isDispatching}
+              onStartEvaluation={onStartEvaluation}
+            />
+          </div>
+
+          {evaluations.length === 0 ? (
+            <p className="accent-callout">
+              No evaluations recorded yet. Choose a dataset and start an
+              evaluation above.
             </p>
-          </div>
-          <EvaluationLauncher
-            isDispatching={isDispatching}
-            onStartEvaluation={onStartEvaluation}
+          ) : (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Evaluation</th>
+                    <th scope="col">Dataset</th>
+                    <th scope="col">Status</th>
+                    <th scope="col" className="amount-cell">
+                      Parallel
+                    </th>
+                    <th scope="col">Model / Reasoning</th>
+                    <th scope="col" className="amount-cell">
+                      Decision Acc.
+                    </th>
+                    <th scope="col" className="amount-cell">
+                      Accuracy
+                    </th>
+                    <th scope="col" className="amount-cell">
+                      Mistake Cost
+                    </th>
+                    <th scope="col" className="amount-cell">
+                      Straight-Through
+                    </th>
+                    <th scope="col" className="amount-cell">
+                      Cost / Claim
+                    </th>
+                    <th scope="col" className="amount-cell">
+                      Time / Claim
+                    </th>
+                    <th scope="col" className="amount-cell">
+                      Run Time
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {evaluations.map((ev) => {
+                    const isSelected = selectedEvaluation?.run_id === ev.run_id;
+                    return (
+                      <tr
+                        key={ev.run_id}
+                        className={`queue-row ${isSelected ? "selected" : ""}`}
+                      >
+                        <td>
+                          <button
+                            type="button"
+                            className="claim-select-btn"
+                            onClick={() => {
+                              onSelectEvaluation(ev.run_id);
+                            }}
+                          >
+                            {ev.run_id}
+                          </button>
+                          <div className="brand-subtitle mono-num">
+                            {formatTimestamp(ev.started_at)}
+                          </div>
+                        </td>
+                        <td>
+                          {DATASET_LABELS[ev.dataset ?? "eval"] ?? ev.dataset}{" "}
+                          <span className="brand-subtitle">
+                            ({ev.tiny_only ? "tiny 5" : "25"})
+                          </span>
+                        </td>
+                        <td>
+                          <SemanticBadge
+                            label={ev.status}
+                            variant={evalStatusVariant(ev.status)}
+                          />
+                        </td>
+                        <td className="amount-cell">
+                          {String(ev.concurrency)}
+                        </td>
+                        <td>
+                          <span className="mono-num">{ev.model_name}</span>{" "}
+                          <span className="brand-subtitle">
+                            ({ev.reasoning_effort})
+                          </span>
+                        </td>
+                        <td className="amount-cell">
+                          {formatPercent(ev.decision_accuracy)}
+                        </td>
+                        <td className="amount-cell">
+                          {formatPercent(ev.accuracy)}
+                        </td>
+                        <td className="amount-cell">
+                          {ev.cost_of_mistakes !== null
+                            ? formatUsd(ev.cost_of_mistakes)
+                            : "—"}
+                        </td>
+                        <td className="amount-cell">
+                          {formatPercent(ev.straight_through_rate)}
+                        </td>
+                        <td className="amount-cell">
+                          {formatCostUsd(ev.avg_cost_per_claim_usd)}
+                        </td>
+                        <td className="amount-cell">
+                          {formatDuration(ev.avg_claim_duration_seconds)}
+                        </td>
+                        <td className="amount-cell">
+                          {formatDuration(ev.wall_duration_seconds)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {selectedEvaluation ? (
+          <EvaluationClaimsDetail
+            evaluation={selectedEvaluation}
+            onInspectEvalClaim={onInspectEvalClaim}
           />
-        </div>
-
-        {evaluations.length === 0 ? (
-          <p className="accent-callout">
-            No evaluations recorded yet. Choose a dataset and start an
-            evaluation above.
-          </p>
-        ) : (
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Evaluation</th>
-                  <th scope="col">Set</th>
-                  <th scope="col">Status</th>
-                  <th scope="col" className="amount-cell">
-                    N
-                  </th>
-                  <th scope="col">Model / Effort</th>
-                  <th scope="col" className="amount-cell">
-                    Decision Acc
-                  </th>
-                  <th scope="col" className="amount-cell">
-                    Accuracy
-                  </th>
-                  <th scope="col" className="amount-cell">
-                    Mistake Cost
-                  </th>
-                  <th scope="col" className="amount-cell">
-                    Straight-Through
-                  </th>
-                  <th scope="col" className="amount-cell">
-                    Cost / Claim
-                  </th>
-                  <th scope="col" className="amount-cell">
-                    Time / Claim
-                  </th>
-                  <th scope="col" className="amount-cell">
-                    Run Time
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {evaluations.map((ev) => {
-                  const isSelected = selectedEvaluation?.run_id === ev.run_id;
-                  return (
-                    <tr
-                      key={ev.run_id}
-                      className={`queue-row ${isSelected ? "selected" : ""}`}
-                    >
-                      <td>
-                        <button
-                          type="button"
-                          className="claim-select-btn"
-                          onClick={() => {
-                            onSelectEvaluation(ev.run_id);
-                          }}
-                        >
-                          {ev.run_id}
-                        </button>
-                        <div className="brand-subtitle mono-num">
-                          {formatTimestamp(ev.started_at)}
-                        </div>
-                      </td>
-                      <td>
-                        {DATASET_LABELS[ev.dataset ?? "eval"] ?? ev.dataset}{" "}
-                        <span className="brand-subtitle">
-                          ({ev.tiny_only ? "tiny 5" : "25"})
-                        </span>
-                      </td>
-                      <td>
-                        <SemanticBadge
-                          label={ev.status}
-                          variant={evalStatusVariant(ev.status)}
-                        />
-                      </td>
-                      <td className="amount-cell">{String(ev.concurrency)}</td>
-                      <td>
-                        <span className="mono-num">{ev.model_name}</span>{" "}
-                        <span className="brand-subtitle">
-                          ({ev.reasoning_effort})
-                        </span>
-                      </td>
-                      <td className="amount-cell">
-                        {formatPercent(ev.decision_accuracy)}
-                      </td>
-                      <td className="amount-cell">
-                        {formatPercent(ev.accuracy)}
-                      </td>
-                      <td className="amount-cell">
-                        {ev.cost_of_mistakes !== null
-                          ? formatUsd(ev.cost_of_mistakes)
-                          : "—"}
-                      </td>
-                      <td className="amount-cell">
-                        {formatPercent(ev.straight_through_rate)}
-                      </td>
-                      <td className="amount-cell">
-                        {formatCostUsd(ev.avg_cost_per_claim_usd)}
-                      </td>
-                      <td className="amount-cell">
-                        {formatDuration(ev.avg_claim_duration_seconds)}
-                      </td>
-                      <td className="amount-cell">
-                        {formatDuration(ev.wall_duration_seconds)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {selectedEvaluation ? (
-        <EvaluationClaimsDetail
-          evaluation={selectedEvaluation}
-          onInspectEvalClaim={onInspectEvalClaim}
-        />
-      ) : null}
+        ) : null}
+      </div>
     </div>
   );
 }

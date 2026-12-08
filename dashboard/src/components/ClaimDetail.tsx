@@ -78,66 +78,56 @@ function InlineInboxActionBanner({
           setNote(e.target.value);
         }}
       />
-      <div className="sign-off-controls">
-        <span className="brand-subtitle">
-          Acting as:{" "}
-          <strong>
-            {activeHandler
-              ? `${activeHandler.name} (${activeHandler.handler_id})`
-              : "None"}
-          </strong>
-        </span>
-        <div className="sign-off-btn-group">
-          {isQuestion ? (
+      <div className="sign-off-btn-group">
+        {isQuestion ? (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={!activeHandler || !note.trim()}
+            onClick={() => {
+              onRespondInbox(item.id, "answer_question", note);
+              setNote("");
+            }}
+          >
+            Send Answer to Agent
+          </button>
+        ) : (
+          <>
             <button
               type="button"
-              className="btn-primary"
-              disabled={!activeHandler || !note.trim()}
+              className="btn-rose"
+              disabled={!activeHandler}
               onClick={() => {
-                onRespondInbox(item.id, "answer_question", note);
+                onRespondInbox(item.id, "reject_decline", note);
                 setNote("");
               }}
             >
-              Send Answer to Agent
+              Decline Claim
             </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="btn-rose"
-                disabled={!activeHandler}
-                onClick={() => {
-                  onRespondInbox(item.id, "reject_decline", note);
-                  setNote("");
-                }}
-              >
-                Decline Claim
-              </button>
-              <button
-                type="button"
-                className="btn-cyan"
-                disabled={!activeHandler}
-                onClick={() => {
-                  onRespondInbox(item.id, "send_back", note);
-                  setNote("");
-                }}
-              >
-                Send Back to Agent
-              </button>
-              <button
-                type="button"
-                className="btn-emerald"
-                disabled={!activeHandler}
-                onClick={() => {
-                  onRespondInbox(item.id, "approve", note);
-                  setNote("");
-                }}
-              >
-                Approve &amp; Pay
-              </button>
-            </>
-          )}
-        </div>
+            <button
+              type="button"
+              className="btn-cyan"
+              disabled={!activeHandler}
+              onClick={() => {
+                onRespondInbox(item.id, "send_back", note);
+                setNote("");
+              }}
+            >
+              Send Back to Agent
+            </button>
+            <button
+              type="button"
+              className="btn-emerald"
+              disabled={!activeHandler}
+              onClick={() => {
+                onRespondInbox(item.id, "approve", note);
+                setNote("");
+              }}
+            >
+              Approve &amp; Pay
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -148,55 +138,59 @@ function DecisionSection({
 }: Readonly<{
   claim: ClaimDetailModel;
 }>) {
+  const hasDecision =
+    claim.decision !== null || claim.payment_status !== "unpaid";
+
   return (
     <div className="section-block" aria-label="Agent Decision">
       <h3 className="section-title">Agent Decision &amp; Payout</h3>
-      <div className="meta-grid">
-        <div className="meta-item">
-          <span className="meta-label">Decision</span>
-          <div className="meta-value">
-            <DecisionBadge decision={claim.decision} />
+      {!hasDecision ? (
+        <p className="accent-callout compact-text">No decision recorded yet.</p>
+      ) : (
+        <>
+          <div className="meta-grid">
+            <div className="meta-item">
+              <span className="meta-label">Decision</span>
+              <div className="meta-value">
+                <DecisionBadge decision={claim.decision} />
+              </div>
+            </div>
+            <div className="meta-item">
+              <span className="meta-label">Payout</span>
+              <div className="inline-meta-value">
+                <span className="meta-value mono-num">
+                  {claim.payout !== null ? formatUsd(claim.payout) : "—"}
+                </span>
+                <PaymentStatusBadge paymentStatus={claim.payment_status} />
+              </div>
+            </div>
+            <div className="meta-item">
+              <span className="meta-label">Policy Section</span>
+              <span className="meta-value">{claim.policy_section ?? "—"}</span>
+            </div>
+            {claim.signed_off_by ? (
+              <div className="meta-item">
+                <span className="meta-label">Signed Off By</span>
+                <span className="meta-value mono-num">
+                  {claim.signed_off_by} ({formatTimestamp(claim.signed_off_at)})
+                </span>
+              </div>
+            ) : null}
+            {claim.payment?.paid_at ? (
+              <div className="meta-item">
+                <span className="meta-label">Paid At</span>
+                <span className="meta-value mono-num">
+                  {formatTimestamp(claim.payment.paid_at)}
+                </span>
+              </div>
+            ) : null}
           </div>
-        </div>
-        <div className="meta-item">
-          <span className="meta-label">Approved Payout</span>
-          <span className="meta-value mono-num">
-            {claim.payout !== null ? formatUsd(claim.payout) : "—"}
-          </span>
-        </div>
-        <div className="meta-item">
-          <span className="meta-label">Payment Status</span>
-          <div className="meta-value">
-            <PaymentStatusBadge paymentStatus={claim.payment_status} />
-          </div>
-        </div>
-        <div className="meta-item">
-          <span className="meta-label">Amount Paid</span>
-          <span className="meta-value mono-num">
-            {formatUsd(claim.amount_paid)}
-          </span>
-        </div>
-        <div className="meta-item">
-          <span className="meta-label">Policy Section</span>
-          <span className="meta-value">{claim.policy_section ?? "—"}</span>
-        </div>
-        <div className="meta-item">
-          <span className="meta-label">Signed Off By</span>
-          <span className="meta-value mono-num">
-            {claim.signed_off_by
-              ? `${claim.signed_off_by} (${formatTimestamp(claim.signed_off_at)})`
-              : "—"}
-          </span>
-        </div>
-        <div className="meta-item">
-          <span className="meta-label">Paid At</span>
-          <span className="meta-value mono-num">
-            {formatTimestamp(claim.payment?.paid_at ?? null)}
-          </span>
-        </div>
-      </div>
 
-      {claim.reason ? <p className="decision-reason">{claim.reason}</p> : null}
+          {claim.reason ? (
+            <p className="decision-reason">{claim.reason}</p>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
@@ -281,19 +275,11 @@ function PolicyAndCustomerSection({
       {customer ? (
         <div className="section-block">
           <h3 className="section-title">Customer &amp; Claim History</h3>
-          <div className="meta-grid">
-            <div className="meta-item">
-              <span className="meta-label">Customer</span>
-              <span className="meta-value">
-                {customer.name} ({customer.customer_id})
-              </span>
-            </div>
-            <div className="meta-item">
-              <span className="meta-label">Prior Claims</span>
-              <span className="meta-value mono-num">
-                {String(customer.previous_claims.length)}
-              </span>
-            </div>
+          <div className="meta-item">
+            <span className="meta-label">Customer</span>
+            <span className="meta-value">
+              {customer.name} ({customer.customer_id})
+            </span>
           </div>
           {customer.previous_claims.length > 0 ? (
             <ul className="history-list">

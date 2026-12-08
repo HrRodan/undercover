@@ -24,7 +24,7 @@ export function InstructionsView({
             <div>
               <h2>Claim Agent Instructions</h2>
               <p className="brand-subtitle">
-                Direct LangGraph Claim Agent prompt (Read only)
+                Active system prompt for the LangGraph Claim Agent
               </p>
             </div>
             <SemanticBadge label="Read only" variant="indigo" />

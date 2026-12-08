@@ -269,6 +269,7 @@ class ClaimAgentRunner:
         self,
         run_id: str,
         concurrency: int,
+        max_claims: int,
         token: RunCancellationToken,
     ) -> None:
         """Background thread creating and running one swarm dispatch via LangGraph."""
@@ -277,7 +278,9 @@ class ClaimAgentRunner:
         try:
             with self._lock:
                 skip_ids = frozenset(self._resuming_claims)
-            target_claims = dispatcher._select_dispatchable_claims(skip_ids)
+            target_claims = dispatcher._select_dispatchable_claims(skip_ids)[
+                :max_claims
+            ]
             with get_backend_client() as client:
                 res = client.post(
                     "/api/runs",
@@ -324,9 +327,10 @@ class ClaimAgentRunner:
                     self._active_run_thread = None
                 self._active_claims = set(self._cancel_tokens.keys())
 
-    def start_dispatch(self, concurrency: int) -> dict[str, Any]:
+    def start_dispatch(self, concurrency: int, max_claims: int = 75) -> dict[str, Any]:
         """Start one background swarm dispatch at concurrency N, or raise 409."""
         clamped = max(1, min(dispatcher.MAX_SWARM_CONCURRENCY, int(concurrency)))
+        clamped_claims = max(1, int(max_claims))
         run_id = (
             f"DSP-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
         )
@@ -342,7 +346,7 @@ class ClaimAgentRunner:
             self._active_run_cancel = token
             worker = threading.Thread(
                 target=self._execute_dispatch_run,
-                args=(run_id, clamped, token),
+                args=(run_id, clamped, clamped_claims, token),
                 name=f"dispatch-{run_id}",
                 daemon=True,
             )
@@ -353,7 +357,10 @@ class ClaimAgentRunner:
             "run_id": run_id,
             "kind": "dispatch",
             "concurrency": clamped,
-            "message": f"Started dispatch {run_id} with N={clamped}.",
+            "message": (
+                f"Started dispatch {run_id} for up to {clamped_claims} claims "
+                f"with {clamped} parallel agents."
+            ),
         }
 
     def _score_backend_evaluation(self, run_id: str, status: str) -> None:

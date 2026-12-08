@@ -441,8 +441,10 @@ def run_all_claims(
 
 @app.post("/api/dispatches/start", operation_id="start_dispatch")
 def start_dispatch(payload: StartDispatchRequest) -> StartRunAcceptedResponse:
-    """Start a swarm dispatch with N concurrent claim agents via the Agent Service."""
-    status_code, body = agent_client.start_dispatch(payload.concurrency)
+    """Start a swarm dispatch with concurrency N for up to max_claims claims."""
+    status_code, body = agent_client.start_dispatch(
+        payload.concurrency, payload.max_claims
+    )
     if status_code >= _HTTP_ERROR_MIN:
         raise HTTPException(
             status_code=status_code,

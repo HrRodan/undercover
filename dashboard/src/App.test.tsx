@@ -201,7 +201,7 @@ describe("UnderCover Durable Dashboard", () => {
 
     await waitFor(() => {
       expect(screen.getByText("UnderCover")).toBeTruthy();
-      expect(screen.getByText("Showing 3 of 3 total claims")).toBeTruthy();
+      expect(screen.getByText("Showing 3 of 3 claims")).toBeTruthy();
     });
 
     expect(screen.getByText("$243.00")).toBeTruthy();
@@ -211,7 +211,7 @@ describe("UnderCover Durable Dashboard", () => {
     fireEvent.change(screen.getByLabelText("Filter by tier"), {
       target: { value: "hard" },
     });
-    expect(screen.getByText("Showing 1 of 3 total claims")).toBeTruthy();
+    expect(screen.getByText("Showing 1 of 3 claims")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Filter by tier"), {
       target: { value: "all" },
     });
@@ -219,7 +219,7 @@ describe("UnderCover Durable Dashboard", () => {
     // Checkbox selection -> Run Selected
     fireEvent.click(screen.getByLabelText("Select CLM-1001"));
     expect(screen.getByText("1 selected")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Run Selected (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run Selected" }));
 
     await waitFor(() => {
       expect(calls.some((c) => c.url === "/api/claims/run-selected")).toBe(
@@ -324,7 +324,7 @@ describe("UnderCover Durable Dashboard", () => {
     fireEvent.change(screen.getByLabelText("Search claims"), {
       target: { value: "CLM-1003" },
     });
-    expect(screen.getByText("Showing 1 of 3 total claims")).toBeTruthy();
+    expect(screen.getByText("Showing 1 of 3 claims")).toBeTruthy();
 
     // Inspect CLM-1003 to see inline Handler Action banner and click Send Back
     const queue = screen.getByLabelText("Claims Queue");
@@ -337,11 +337,8 @@ describe("UnderCover Durable Dashboard", () => {
       expect(calls.some((c) => c.url === "/api/inbox/1/respond")).toBe(true);
     });
 
-    // Run Batch & Reset All
-    fireEvent.click(screen.getByRole("button", { name: /Run Batch/ }));
-    await waitFor(() => {
-      expect(calls.some((c) => c.url === "/api/claims/run-all")).toBe(true);
-    });
+    // Reset All (no legacy Run Batch button)
+    expect(screen.queryByRole("button", { name: /Run Batch/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Reset All" }));
     await waitFor(() => {
       expect(calls.some((c) => c.url === "/api/claims/reset")).toBe(true);
@@ -363,9 +360,13 @@ describe("UnderCover Durable Dashboard", () => {
       expect(screen.getByRole("button", { name: "Stop All (1)" })).toBeTruthy();
     });
 
-    // Select CLM-1003 and switch active handler; selection must stay on CLM-1003
+    // Select CLM-1003 (in_progress row must have yellow in-progress-row class)
     const queue = screen.getByLabelText("Claims Queue");
-    fireEvent.click(within(queue).getByRole("button", { name: "CLM-1003" }));
+    const inProgressBtn = within(queue).getByRole("button", {
+      name: "CLM-1003",
+    });
+    expect(inProgressBtn.closest("tr")?.className).toContain("in-progress-row");
+    fireEvent.click(inProgressBtn);
     await waitFor(() => {
       expect(screen.getByText(/Fractured wrist in hospital/)).toBeTruthy();
     });

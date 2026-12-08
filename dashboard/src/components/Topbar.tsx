@@ -7,8 +7,6 @@ export interface TopbarProps {
   activeTab: ActiveTab;
   theme: "light" | "dark";
   pendingInboxCount: number;
-  paymentsCount: number;
-  evaluationsCount: number;
   handlers: HandlerDetail[];
   activeHandlerId: string;
   onSelectTab: (tab: ActiveTab) => void;
@@ -20,8 +18,6 @@ export function Topbar({
   activeTab,
   theme,
   pendingInboxCount,
-  paymentsCount,
-  evaluationsCount,
   handlers,
   activeHandlerId,
   onSelectTab,
@@ -32,7 +28,7 @@ export function Topbar({
     <header className="topbar">
       <div className="brand-group">
         <h1 className="brand-title">UnderCover</h1>
-        <span className="brand-subtitle">Durable Claims Platform</span>
+        <span className="brand-subtitle">Claims Platform</span>
       </div>
 
       <nav className="nav-tabs" aria-label="Main navigation">
@@ -66,7 +62,7 @@ export function Topbar({
             onSelectTab("payouts");
           }}
         >
-          Payouts Ledger ({String(paymentsCount)})
+          Payouts Ledger
         </button>
         <button
           type="button"
@@ -76,11 +72,6 @@ export function Topbar({
           }}
         >
           Scoreboard
-          {evaluationsCount > 0 ? (
-            <span className="tab-pill pill-indigo mono-num">
-              {String(evaluationsCount)}
-            </span>
-          ) : null}
         </button>
         <button
           type="button"
@@ -95,7 +86,7 @@ export function Topbar({
 
       <div className="topbar-controls">
         <label htmlFor="active-handler-select" className="brand-subtitle">
-          Handler:
+          Acting as:
         </label>
         <select
           id="active-handler-select"

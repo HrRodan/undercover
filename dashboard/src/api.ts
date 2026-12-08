@@ -158,16 +158,6 @@ export async function triggerSelectedClaims(
   });
 }
 
-export async function triggerAllClaims(
-  limit: number,
-): Promise<RunAcceptedResponse> {
-  return requestJson<RunAcceptedResponse>("/api/claims/run-all", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ limit }),
-  });
-}
-
 export async function stopAllClaims(): Promise<StopAllResponse> {
   return requestJson<StopAllResponse>("/api/claims/stop-all", {
     method: "POST",
@@ -232,11 +222,12 @@ export async function fetchRunDetail(runId: string): Promise<AgentRunDetail> {
 
 export async function startDispatch(
   concurrency: number,
+  maxClaims: number,
 ): Promise<StartRunAcceptedResponse> {
   return requestJson<StartRunAcceptedResponse>("/api/dispatches/start", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ concurrency }),
+    body: JSON.stringify({ concurrency, max_claims: maxClaims }),
   });
 }
 

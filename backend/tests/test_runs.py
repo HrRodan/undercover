@@ -95,35 +95,45 @@ def test_start_dispatch_backend_proxy_status_codes(
     monkeypatch.setattr(
         agent_client,
         "start_dispatch",
-        lambda n: (
+        lambda n, limit: (
             200,
             {
                 "status": "accepted",
                 "run_id": "DSP-123",
                 "concurrency": n,
-                "message": f"Started dispatch DSP-123 with N={n}.",
+                "message": (
+                    f"Started dispatch DSP-123 for up to {limit} claims with N={n}."
+                ),
             },
         ),
     )
-    ok = client.post("/api/dispatches/start", json={"concurrency": 5})
+    ok = client.post("/api/dispatches/start", json={"concurrency": 5, "max_claims": 10})
     assert ok.status_code == 200
     assert ok.json()["run_id"] == "DSP-123"
     assert ok.json()["concurrency"] == 5
+    assert "10 claims" in ok.json()["message"]
 
     monkeypatch.setattr(
         agent_client,
         "start_dispatch",
-        lambda _n: (409, {"detail": "A dispatch run (DSP-123) is already running."}),
+        lambda _n, _limit: (
+            409,
+            {"detail": "A dispatch run (DSP-123) is already running."},
+        ),
     )
-    conflict = client.post("/api/dispatches/start", json={"concurrency": 3})
+    conflict = client.post(
+        "/api/dispatches/start", json={"concurrency": 3, "max_claims": 25}
+    )
     assert conflict.status_code == 409
 
     monkeypatch.setattr(
         agent_client,
         "start_dispatch",
-        lambda _n: (503, {"detail": "Agent service is not running."}),
+        lambda _n, _limit: (503, {"detail": "Agent service is not running."}),
     )
-    offline = client.post("/api/dispatches/start", json={"concurrency": 3})
+    offline = client.post(
+        "/api/dispatches/start", json={"concurrency": 3, "max_claims": 25}
+    )
     assert offline.status_code == 503
     assert "not running" in offline.json()["detail"].lower()
 
@@ -157,12 +167,12 @@ def test_agent_service_dispatch_lifecycle_summary_and_conflict(
     svc = TestClient(agent_service.app)
 
     try:
-        res1 = svc.post("/dispatch", json={"concurrency": 3})
+        res1 = svc.post("/dispatch", json={"concurrency": 3, "max_claims": 75})
         assert res1.status_code == 200
         run_id = res1.json()["run_id"]
 
         # Second start while active must return 409 Conflict
-        res2 = svc.post("/dispatch", json={"concurrency": 2})
+        res2 = svc.post("/dispatch", json={"concurrency": 2, "max_claims": 10})
         assert res2.status_code == 409
 
         test_runner.wait_active_run(timeout=15)
@@ -287,7 +297,7 @@ def test_register_claims_and_stop_active_dispatch(
     monkeypatch.setattr(agent_service, "get_runner", lambda: test_runner)
     svc = TestClient(agent_service.app)
     try:
-        resp = svc.post("/dispatch", json={"concurrency": 2})
+        resp = svc.post("/dispatch", json={"concurrency": 2, "max_claims": 5})
         assert resp.status_code == 200
         run_id = resp.json()["run_id"]
         assert started.wait(timeout=5.0)

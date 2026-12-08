@@ -78,16 +78,20 @@ test("starts swarm dispatch with N, starts evaluation with N, and renders Scoreb
   await request.post("/api/claims/reset");
   await page.goto("/");
 
-  // 1. Start a swarm dispatch with chosen N=7 -> reaches stub /dispatch
-  await page.getByLabel("Dispatch concurrency").fill("7");
-  await page.getByRole("button", { name: "Start Dispatch (N=7)" }).click();
+  // 1. Start a swarm dispatch for 10 claims with 7 parallel agents -> reaches stub /dispatch
+  await page.getByLabel("Claims to process").selectOption("10");
+  await page.getByLabel("Parallel agents for queue dispatch").fill("7");
+  await page.getByRole("button", { name: "Start Dispatch" }).click();
 
   await expect
     .poll(async () => {
       const res = await request.get(`${STUB_AGENT_URL}/_calls`);
       const data = (await res.json()) as { calls: StubCall[] };
       return data.calls.some(
-        (c) => c.url === "/dispatch" && c.body?.concurrency === 7,
+        (c) =>
+          c.url === "/dispatch" &&
+          c.body?.concurrency === 7 &&
+          c.body.max_claims === 10,
       );
     })
     .toBe(true);
@@ -103,8 +107,8 @@ test("starts swarm dispatch with N, starts evaluation with N, and renders Scoreb
   ).toBeVisible();
 
   await page.getByLabel("Evaluation dataset").selectOption("held_out");
-  await page.getByLabel("Evaluation scope").selectOption("tiny");
-  await page.getByLabel("Evaluation concurrency").fill("5");
+  await page.getByLabel("Claims to evaluate").selectOption("tiny");
+  await page.getByLabel("Parallel agents for evaluation").fill("5");
   await page.getByRole("button", { name: "Start Evaluation" }).click();
 
   await expect

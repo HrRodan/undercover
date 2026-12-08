@@ -34,9 +34,6 @@ function PendingResponseForm({
 }>) {
   const [note, setNote] = useState("");
   const isQuestion = item.kind === "question";
-  const actingLabel = activeHandler
-    ? `${activeHandler.name} (${activeHandler.handler_id})`
-    : "Select a handler";
 
   return (
     <div className="inbox-response-box">
@@ -57,57 +54,52 @@ function PendingResponseForm({
           setNote(e.target.value);
         }}
       />
-      <div className="inbox-actions">
-        <span className="brand-subtitle">
-          Acting as: <strong>{actingLabel}</strong>
-        </span>
-        <div className="topbar-controls">
-          {isQuestion ? (
+      <div className="sign-off-btn-group">
+        {isQuestion ? (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={!activeHandler || !note.trim()}
+            onClick={() => {
+              onRespond(item.id, "answer_question", note);
+            }}
+          >
+            Send Answer to Agent
+          </button>
+        ) : (
+          <>
             <button
               type="button"
-              className="btn-primary"
-              disabled={!activeHandler || !note.trim()}
+              className="btn-rose"
+              disabled={!activeHandler}
               onClick={() => {
-                onRespond(item.id, "answer_question", note);
+                onRespond(item.id, "reject_decline", note);
               }}
             >
-              Send Answer to Agent
+              Decline Claim
             </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="btn-rose"
-                disabled={!activeHandler}
-                onClick={() => {
-                  onRespond(item.id, "reject_decline", note);
-                }}
-              >
-                Decline Claim
-              </button>
-              <button
-                type="button"
-                className="btn-cyan"
-                disabled={!activeHandler}
-                onClick={() => {
-                  onRespond(item.id, "send_back", note);
-                }}
-              >
-                Send Back to Agent
-              </button>
-              <button
-                type="button"
-                className="btn-emerald"
-                disabled={!activeHandler}
-                onClick={() => {
-                  onRespond(item.id, "approve", note);
-                }}
-              >
-                Approve &amp; Pay
-              </button>
-            </>
-          )}
-        </div>
+            <button
+              type="button"
+              className="btn-cyan"
+              disabled={!activeHandler}
+              onClick={() => {
+                onRespond(item.id, "send_back", note);
+              }}
+            >
+              Send Back to Agent
+            </button>
+            <button
+              type="button"
+              className="btn-emerald"
+              disabled={!activeHandler}
+              onClick={() => {
+                onRespond(item.id, "approve", note);
+              }}
+            >
+              Approve &amp; Pay
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

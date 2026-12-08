@@ -136,23 +136,34 @@ describe("Swarm Dispatch Panel, Per-Claim Telemetry & Scoreboard", () => {
       expect(screen.getByLabelText("Dispatch Run Status")).toBeTruthy();
     });
 
-    // Change concurrency N from default 3 to 8 and click Start Dispatch
-    const nInput = screen.getByLabelText("Dispatch concurrency");
+    // Change claims to process to 10 and parallel agents from 3 to 8, then click Start Dispatch
+    const maxClaimsSelect = screen.getByLabelText("Claims to process");
+    expect((maxClaimsSelect as HTMLSelectElement).value).toBe("75");
+    fireEvent.change(maxClaimsSelect, { target: { value: "10" } });
+
+    const nInput = screen.getByLabelText("Parallel agents for queue dispatch");
     expect((nInput as HTMLInputElement).value).toBe("3");
     fireEvent.change(nInput, { target: { value: "8" } });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Start Dispatch (N=8)" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Start Dispatch" }));
 
     await waitFor(() => {
       const dispatchCall = calls.find((c) => c.url === "/api/dispatches/start");
       expect(dispatchCall).toBeTruthy();
-      expect(dispatchCall?.body).toBe(JSON.stringify({ concurrency: 8 }));
+      expect(dispatchCall?.body).toBe(
+        JSON.stringify({ concurrency: 8, max_claims: 10 }),
+      );
     });
 
-    // Click CLM-1003 to inspect Execution & Cost Telemetry
+    // Completed dispatch omits redundant sign-off / in-progress overview boxes
     const queue = screen.getByLabelText("Claims Queue");
     const dispatchPanel = screen.getByLabelText("Dispatch Run Status");
+    expect(
+      within(dispatchPanel).queryByText(/Payouts Waiting for Sign-Off/),
+    ).toBeNull();
+    expect(within(dispatchPanel).queryByText(/Still In Progress/)).toBeNull();
+    fireEvent.click(
+      within(dispatchPanel).getByRole("button", { name: /Show run claims/ }),
+    );
     fireEvent.click(
       within(dispatchPanel).getByRole("button", { name: "CLM-1003" }),
     );
@@ -173,12 +184,10 @@ describe("Swarm Dispatch Panel, Per-Claim Telemetry & Scoreboard", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Start Dispatch (N=3)" }),
+        screen.getByRole("button", { name: "Start Dispatch" }),
       ).toBeTruthy();
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Start Dispatch (N=3)" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Start Dispatch" }));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain(
         "A dispatch run is already running.",
@@ -192,15 +201,17 @@ describe("Swarm Dispatch Panel, Per-Claim Telemetry & Scoreboard", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Scoreboard/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Scoreboard" })).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Scoreboard/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Scoreboard" }));
     await waitFor(() => {
       expect(screen.getByLabelText("Evaluation Scoreboard")).toBeTruthy();
       expect(screen.getAllByText("EVL-20261207-001").length).toBeGreaterThan(0);
       expect(screen.getByText("Wrongful decline")).toBeTruthy();
-      expect(screen.getByText("1 misses")).toBeTruthy();
+      expect(screen.getByText("1 miss")).toBeTruthy();
+      // OverviewMetrics must not duplicate operational KPIs on the Scoreboard tab
+      expect(screen.queryByLabelText("Operations Overview")).toBeNull();
     });
 
     // Click evaluation row button to load details explicitly
@@ -211,14 +222,14 @@ describe("Swarm Dispatch Panel, Per-Claim Telemetry & Scoreboard", () => {
       ).toBe(true);
     });
 
-    // Select Held-Out Set, Whole Set (25), N=10 and launch evaluation
+    // Select Held-Out Set, All 25 claims, 10 parallel agents and launch evaluation
     fireEvent.change(screen.getByLabelText("Evaluation dataset"), {
       target: { value: "held_out" },
     });
-    fireEvent.change(screen.getByLabelText("Evaluation scope"), {
+    fireEvent.change(screen.getByLabelText("Claims to evaluate"), {
       target: { value: "full" },
     });
-    fireEvent.change(screen.getByLabelText("Evaluation concurrency"), {
+    fireEvent.change(screen.getByLabelText("Parallel agents for evaluation"), {
       target: { value: "10" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Start Evaluation" }));

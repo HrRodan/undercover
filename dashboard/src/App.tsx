@@ -7,7 +7,6 @@ import {
   startDispatch,
   startEvaluation,
   stopAllClaims,
-  triggerAllClaims,
   triggerClaimAgent,
   triggerSelectedClaims,
 } from "./api";
@@ -52,6 +51,7 @@ function WorkspaceView({
   onRunDispatch,
   onRespondInbox,
   onInspectClaim,
+  onOpenPayouts,
   onBackToScoreboard,
 }: Readonly<{
   data: DashboardData;
@@ -65,10 +65,18 @@ function WorkspaceView({
   ) => void;
   onRespondInbox: (itemId: number, action: InboxAction, note: string) => void;
   onInspectClaim: (claimId: string) => void;
+  onOpenPayouts: () => void;
   onBackToScoreboard: () => void;
 }>) {
   return (
-    <div className="detail-stack">
+    <div className="workspace-page">
+      <OverviewMetrics
+        claims={data.claims}
+        payments={data.payments}
+        agentStatus={data.agentStatus}
+        metricsSummary={data.metricsSummary}
+        onOpenPayouts={onOpenPayouts}
+      />
       <DispatchPanel
         dispatchRun={data.latestDispatch}
         onInspectClaim={onInspectClaim}
@@ -89,9 +97,9 @@ function WorkspaceView({
             );
           }}
           onSetCheckedIds={onSetCheckedIds}
-          onStartDispatch={(concurrency) => {
+          onStartDispatch={(concurrency, maxClaims) => {
             onRunDispatch(
-              () => startDispatch(concurrency),
+              () => startDispatch(concurrency, maxClaims),
               "Failed to start swarm dispatch",
             );
           }}
@@ -100,12 +108,6 @@ function WorkspaceView({
             onRunDispatch(
               () => triggerSelectedClaims(ids),
               "Failed to dispatch selected claims",
-            );
-          }}
-          onRunBatch={(limit) => {
-            onRunDispatch(
-              () => triggerAllClaims(limit),
-              "Failed to dispatch waiting claims batch",
             );
           }}
           onStopAll={() => {
@@ -241,8 +243,6 @@ export function App() {
         activeTab={activeTab}
         theme={theme}
         pendingInboxCount={pendingInboxCount}
-        paymentsCount={data.payments.length}
-        evaluationsCount={data.evaluations.length}
         handlers={data.handlers}
         activeHandlerId={activeHandler ? activeHandler.handler_id : ""}
         onSelectTab={setActiveTab}
@@ -263,20 +263,6 @@ export function App() {
         </div>
       ) : null}
 
-      <OverviewMetrics
-        claims={data.claims}
-        inboxItems={data.inboxItems}
-        payments={data.payments}
-        agentStatus={data.agentStatus}
-        metricsSummary={data.metricsSummary}
-        onOpenInbox={() => {
-          setActiveTab("inbox");
-        }}
-        onOpenPayouts={() => {
-          setActiveTab("payouts");
-        }}
-      />
-
       <main>
         {activeTab === "workspace" ? (
           <WorkspaceView
@@ -287,6 +273,9 @@ export function App() {
             onRunDispatch={runDispatch}
             onRespondInbox={handleRespondInbox}
             onInspectClaim={inspectClaim}
+            onOpenPayouts={() => {
+              setActiveTab("payouts");
+            }}
             onBackToScoreboard={() => {
               setActiveTab("scoreboard");
             }}

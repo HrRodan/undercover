@@ -88,10 +88,13 @@ def notify_stop_all() -> dict[str, Any] | None:
     return None
 
 
-def start_dispatch(concurrency: int) -> tuple[int, dict[str, Any]]:
-    """Ask the Agent Service to start a swarm dispatch with concurrency N."""
+def start_dispatch(concurrency: int, max_claims: int) -> tuple[int, dict[str, Any]]:
+    """Ask the Agent Service to start a swarm dispatch for up to max_claims."""
     try:
-        res = _get_client().post("/dispatch", json={"concurrency": concurrency})
+        res = _get_client().post(
+            "/dispatch",
+            json={"concurrency": concurrency, "max_claims": max_claims},
+        )
         return res.status_code, dict(res.json())
     except httpx.HTTPError:
         return (

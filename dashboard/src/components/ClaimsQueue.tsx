@@ -28,9 +28,9 @@ const STATUS_FILTERS: {
 
 const TIER_FILTERS: { value: TierFilter; label: string }[] = [
   { value: "all", label: "All tiers" },
-  { value: "standard", label: "Standard (25)" },
-  { value: "hard", label: "Hard (25)" },
-  { value: "even_harder", label: "Complex (25)" },
+  { value: "standard", label: "Standard" },
+  { value: "hard", label: "Hard" },
+  { value: "even_harder", label: "Complex" },
 ];
 
 export interface ClaimsQueueProps {
@@ -42,9 +42,8 @@ export interface ClaimsQueueProps {
   onSelectClaim: (claimId: string) => void;
   onToggleChecked: (claimId: string) => void;
   onSetCheckedIds: (claimIds: string[]) => void;
-  onStartDispatch: (concurrency: number) => void;
+  onStartDispatch: (concurrency: number, maxClaims: number) => void;
   onRunSelected: (claimIds: string[]) => void;
-  onRunBatch: (limit: number) => void;
   onStopAll: () => void;
   onResetSelected: (claimIds: string[]) => void;
   onResetAll: () => void;
@@ -97,11 +96,17 @@ function QueueTable({
           {claims.map((claim) => {
             const isSelected = claim.claim_id === selectedClaimId;
             const isChecked = checkedSet.has(claim.claim_id);
+            const isInProgress = claim.status === "in_progress";
+            const rowClasses = [
+              "queue-row",
+              isInProgress ? "in-progress-row" : "",
+              isSelected ? "selected" : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+
             return (
-              <tr
-                key={claim.claim_id}
-                className={`queue-row ${isSelected ? "selected" : ""}`}
-              >
+              <tr key={claim.claim_id} className={rowClasses}>
                 <td data-label="Select" className="check-col">
                   <input
                     type="checkbox"
@@ -150,102 +155,80 @@ function QueueTable({
   );
 }
 
-function QueueBatchControls({
+function QueueDispatchBar({
+  maxClaims,
   concurrency,
-  batchLimit,
-  waitingCount,
-  runningCount,
   isDispatching,
+  onChangeMaxClaims,
   onChangeConcurrency,
   onStartDispatch,
-  onChangeBatchLimit,
-  onRunBatch,
-  onStopAll,
-  onResetAll,
 }: Readonly<{
+  maxClaims: number;
   concurrency: number;
-  batchLimit: number;
-  waitingCount: number;
-  runningCount: number;
   isDispatching: boolean;
+  onChangeMaxClaims: (count: number) => void;
   onChangeConcurrency: (n: number) => void;
-  onStartDispatch: (n: number) => void;
-  onChangeBatchLimit: (limit: number) => void;
-  onRunBatch: (limit: number) => void;
-  onStopAll: () => void;
-  onResetAll: () => void;
+  onStartDispatch: (concurrency: number, maxClaims: number) => void;
 }>) {
   return (
-    <div className="topbar-controls">
-      <label htmlFor="dispatch-concurrency-input" className="brand-subtitle">
-        N:
-      </label>
-      <input
-        id="dispatch-concurrency-input"
-        type="number"
-        min={1}
-        max={25}
-        className="concurrency-input mono-num"
-        aria-label="Dispatch concurrency"
-        value={concurrency}
-        disabled={isDispatching}
-        onChange={(e) => {
-          const parsed = Number(e.target.value);
-          if (!Number.isNaN(parsed)) {
-            onChangeConcurrency(Math.max(1, Math.min(25, parsed)));
-          }
-        }}
-      />
+    <div className="dispatch-bar" role="region" aria-label="Queue Dispatch">
+      <div className="dispatch-bar-fields">
+        <div className="eval-control-group">
+          <label htmlFor="dispatch-max-claims-select" className="meta-label">
+            Claims to process
+          </label>
+          <select
+            id="dispatch-max-claims-select"
+            className="handler-select"
+            aria-label="Claims to process"
+            title="Total number of open claims to work in this dispatch"
+            value={String(maxClaims)}
+            disabled={isDispatching}
+            onChange={(e) => {
+              onChangeMaxClaims(Number(e.target.value));
+            }}
+          >
+            <option value="5">5 claims</option>
+            <option value="10">10 claims</option>
+            <option value="25">25 claims</option>
+            <option value="75">All open (75)</option>
+          </select>
+        </div>
+
+        <div className="eval-control-group">
+          <label htmlFor="dispatch-concurrency-input" className="meta-label">
+            Parallel agents (1–25)
+          </label>
+          <input
+            id="dispatch-concurrency-input"
+            type="number"
+            min={1}
+            max={25}
+            className="concurrency-input mono-num"
+            aria-label="Parallel agents for queue dispatch"
+            title="How many claims run at the same time during this dispatch"
+            value={concurrency}
+            disabled={isDispatching}
+            onChange={(e) => {
+              const parsed = Number(e.target.value);
+              if (!Number.isNaN(parsed)) {
+                onChangeConcurrency(Math.max(1, Math.min(25, parsed)));
+              }
+            }}
+          />
+        </div>
+      </div>
+
       <button
         type="button"
-        className="btn-primary"
+        className="btn-primary eval-start-btn"
         disabled={isDispatching}
+        title={`Process up to ${String(maxClaims)} open claims with ${String(concurrency)} agents in parallel`}
         onClick={() => {
-          onStartDispatch(concurrency);
+          onStartDispatch(concurrency, maxClaims);
         }}
       >
-        Start Dispatch (N={String(concurrency)})
-      </button>
-      <select
-        id="batch-limit-select"
-        className="handler-select"
-        aria-label="Batch run size"
-        value={String(batchLimit)}
-        disabled={isDispatching}
-        onChange={(e) => {
-          onChangeBatchLimit(Number(e.target.value));
-        }}
-      >
-        <option value="5">5 claims</option>
-        <option value="10">10 claims</option>
-        <option value="25">25 parallel</option>
-        <option value="75">All waiting (75)</option>
-      </select>
-      <button
-        type="button"
-        className="btn-secondary"
-        disabled={isDispatching || waitingCount === 0}
-        onClick={() => {
-          onRunBatch(batchLimit);
-        }}
-      >
-        Run Batch ({String(Math.min(batchLimit, waitingCount))})
-      </button>
-      <button
-        type="button"
-        className="btn-rose"
-        disabled={runningCount === 0}
-        onClick={onStopAll}
-      >
-        {runningCount > 0 ? `Stop All (${String(runningCount)})` : "Stop All"}
-      </button>
-      <button
-        type="button"
-        className="btn-secondary"
-        disabled={isDispatching}
-        onClick={onResetAll}
-      >
-        Reset All
+        Start Dispatch
       </button>
     </div>
   );
@@ -262,7 +245,6 @@ export function ClaimsQueue({
   onSetCheckedIds,
   onStartDispatch,
   onRunSelected,
-  onRunBatch,
   onStopAll,
   onResetSelected,
   onResetAll,
@@ -270,7 +252,7 @@ export function ClaimsQueue({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [tierFilter, setTierFilter] = useState<TierFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [batchLimit, setBatchLimit] = useState<number>(25);
+  const [maxClaims, setMaxClaims] = useState<number>(75);
   const [concurrency, setConcurrency] = useState<number>(3);
 
   const query = searchQuery.trim().toLowerCase();
@@ -285,7 +267,6 @@ export function ClaimsQueue({
     );
   });
 
-  const waitingCount = claims.filter((c) => c.status === "waiting").length;
   const runningCount = Math.max(
     activeWorkers,
     claims.filter((c) => c.status === "in_progress").length,
@@ -315,23 +296,39 @@ export function ClaimsQueue({
           <h2>Claims Queue</h2>
           <p className="brand-subtitle">
             Showing {String(filteredClaims.length)} of {String(claims.length)}{" "}
-            total claims
+            claims
           </p>
         </div>
-        <QueueBatchControls
-          concurrency={concurrency}
-          batchLimit={batchLimit}
-          waitingCount={waitingCount}
-          runningCount={runningCount}
-          isDispatching={isDispatching}
-          onChangeConcurrency={setConcurrency}
-          onStartDispatch={onStartDispatch}
-          onChangeBatchLimit={setBatchLimit}
-          onRunBatch={onRunBatch}
-          onStopAll={onStopAll}
-          onResetAll={onResetAll}
-        />
+        <div className="topbar-controls">
+          <button
+            type="button"
+            className="btn-rose"
+            disabled={runningCount === 0}
+            onClick={onStopAll}
+          >
+            {runningCount > 0
+              ? `Stop All (${String(runningCount)})`
+              : "Stop All"}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={isDispatching}
+            onClick={onResetAll}
+          >
+            Reset All
+          </button>
+        </div>
       </div>
+
+      <QueueDispatchBar
+        maxClaims={maxClaims}
+        concurrency={concurrency}
+        isDispatching={isDispatching}
+        onChangeMaxClaims={setMaxClaims}
+        onChangeConcurrency={setConcurrency}
+        onStartDispatch={onStartDispatch}
+      />
 
       <div className="queue-toolbar">
         <input
@@ -397,7 +394,7 @@ export function ClaimsQueue({
                 onRunSelected(checkedIds);
               }}
             >
-              Run Selected ({String(checkedIds.length)})
+              Run Selected
             </button>
             <button
               type="button"
@@ -407,7 +404,7 @@ export function ClaimsQueue({
                 onResetSelected(checkedIds);
               }}
             >
-              Reset Selected ({String(checkedIds.length)})
+              Reset Selected
             </button>
             <button
               type="button"

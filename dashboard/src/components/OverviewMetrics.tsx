@@ -3,18 +3,15 @@ import type {
   AgentStatusResponse,
   AggregateMetricsSummary,
   ClaimSummary,
-  HandlerInboxItem,
   PaymentDetail,
 } from "../types";
 import { SemanticBadge } from "./StatusBadge";
 
 export interface OverviewMetricsProps {
   claims: ClaimSummary[];
-  inboxItems: HandlerInboxItem[];
   payments: PaymentDetail[];
   agentStatus: AgentStatusResponse;
   metricsSummary: AggregateMetricsSummary | null;
-  onOpenInbox: () => void;
   onOpenPayouts: () => void;
 }
 
@@ -26,19 +23,17 @@ function TelemetryKpiCard({
     : "0";
   const totalCost = formatCostUsd(metricsSummary?.total_cost_usd ?? 0);
   const avgCost = formatCostUsd(metricsSummary?.avg_cost_usd ?? 0);
-  const maxCost = formatCostUsd(metricsSummary?.max_cost_usd ?? 0);
   const avgTime = formatDuration(metricsSummary?.avg_work_seconds ?? 0);
-  const maxTime = formatDuration(metricsSummary?.max_work_seconds ?? 0);
 
   return (
     <div className="kpi-card" aria-label="Aggregated Agent Telemetry">
       <div className="kpi-head">
-        <span className="meta-label">Model Cost &amp; Time</span>
+        <span className="meta-label">Queue Model Usage</span>
         <span className="mono-num kpi-sub">{totalTokens} tok</span>
       </div>
       <div className="kpi-value mono-num">{totalCost}</div>
       <p className="kpi-caption mono-num">
-        Avg {avgCost} · Max {maxCost} · Avg {avgTime} / Max {maxTime}
+        Avg {avgCost} · {avgTime} / claim
       </p>
     </div>
   );
@@ -46,11 +41,9 @@ function TelemetryKpiCard({
 
 export function OverviewMetrics({
   claims,
-  inboxItems,
   payments,
   agentStatus,
   metricsSummary,
-  onOpenInbox,
   onOpenPayouts,
 }: Readonly<OverviewMetricsProps>) {
   const total = claims.length;
@@ -58,8 +51,8 @@ export function OverviewMetrics({
   const approved = claims.filter((c) => c.decision === "approve").length;
   const declined = claims.filter((c) => c.decision === "decline").length;
   const referred = claims.filter((c) => c.decision === "refer").length;
+  const waiting = claims.filter((c) => c.status === "waiting").length;
   const inProgress = claims.filter((c) => c.status === "in_progress").length;
-  const pendingInbox = inboxItems.filter((i) => i.status === "pending").length;
   const totalPaid = payments.reduce((sum, p) => sum + p.amount, 0);
   const pct = total > 0 ? Math.round((decided / total) * 100) : 0;
 
@@ -108,11 +101,17 @@ export function OverviewMetrics({
               style={{ width: `${String(declinedPct)}%` }}
             />
           </div>
+          <div className="kpi-mix mono-num">
+            <span className="mix-emerald">{String(approved)} Appr</span>
+            <span className="mix-rose">{String(declined)} Decl</span>
+            <span className="mix-cyan">{String(referred)} Ref</span>
+            <span className="kpi-sub">{String(waiting)} Wait</span>
+          </div>
         </div>
 
         <div className="kpi-card">
           <div className="kpi-head">
-            <span className="meta-label">Parallel Workers</span>
+            <span className="meta-label">Agent Service</span>
             <SemanticBadge
               label={agentStatus.status === "ok" ? "Online" : "Standby"}
               variant={agentStatus.status === "ok" ? "emerald" : "indigo"}
@@ -123,40 +122,8 @@ export function OverviewMetrics({
           </div>
           <p className="kpi-caption">
             {queuedCount > 0
-              ? `${String(queuedCount)} queued · Direct LangGraph agents`
-              : "Direct LangGraph claim agents"}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          className={`kpi-card kpi-interactive ${pendingInbox > 0 ? "kpi-alert" : ""}`}
-          onClick={onOpenInbox}
-        >
-          <div className="kpi-head">
-            <span className="meta-label">Handler Inbox</span>
-            <SemanticBadge
-              label={pendingInbox > 0 ? "Action needed" : "Clear"}
-              variant={pendingInbox > 0 ? "amber" : "emerald"}
-            />
-          </div>
-          <div className="kpi-value mono-num">{String(pendingInbox)}</div>
-          <p className="kpi-caption">Approvals and agent questions</p>
-        </button>
-
-        <div className="kpi-card">
-          <div className="kpi-head">
-            <span className="meta-label">Decisions</span>
-            <span className="kpi-sub">Mix</span>
-          </div>
-          <div className="kpi-mix mono-num">
-            <span className="mix-emerald">{String(approved)} Appr</span>
-            <span className="mix-rose">{String(declined)} Decl</span>
-            <span className="mix-cyan">{String(referred)} Ref</span>
-          </div>
-          <p className="kpi-caption">
-            {String(claims.filter((c) => c.status === "waiting").length)}{" "}
-            waiting in queue
+              ? `Running workers · ${String(queuedCount)} queued`
+              : "Active parallel worker slots"}
           </p>
         </div>
 
@@ -173,7 +140,7 @@ export function OverviewMetrics({
             />
           </div>
           <div className="kpi-value mono-num">{formatUsd(totalPaid)}</div>
-          <p className="kpi-caption">Single-payout ledger</p>
+          <p className="kpi-caption">Open payouts ledger</p>
         </button>
 
         <TelemetryKpiCard metricsSummary={metricsSummary} />
