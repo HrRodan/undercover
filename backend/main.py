@@ -10,6 +10,7 @@ from backend import (
     agent_client,
     config_versions,
     db,
+    improvement,
     payout,
     prechecks,
     settings_store,
@@ -22,6 +23,7 @@ from backend.schemas import (
     AgentStatusResponse,
     AggregateMetricsSummary,
     AllowedModelDetail,
+    AutoImprovementSessionDetail,
     BulkResetResponse,
     ClaimContextResponse,
     ClaimDecisionResponse,
@@ -35,19 +37,26 @@ from backend.schemas import (
     ConfigResponse,
     ConfigRollbackDetail,
     ConfigVersionDetail,
+    CreateAutoSessionInternalRequest,
+    CreateRoundInternalRequest,
     CreateRunRequest,
     CustomerDetail,
+    DecideProposalRequest,
     DecisionRequest,
     DocumentSearchRequest,
     DocumentSectionDetail,
     DocumentSectionSummary,
+    EvalBudgetCheckRequest,
+    EvalBudgetCheckResponse,
     FailClaimRequest,
     FinishRunRequest,
     HandlerDetail,
     HandlerInboxItemDetail,
+    ImprovementRoundDetail,
     InboxRespondRequest,
     InboxRespondResponse,
     InstructionsResponse,
+    OptimizerContextResponse,
     PaymentDetail,
     PayoutCalculationRequest,
     PayoutCalculationResponse,
@@ -62,6 +71,7 @@ from backend.schemas import (
     RecordModelCallRequest,
     RecordWorkSegmentRequest,
     RegisterRunClaimsRequest,
+    RejectProposalRequest,
     ResetSelectedClaimsRequest,
     RollbackConfigRequest,
     RollbackConfigResponse,
@@ -71,14 +81,19 @@ from backend.schemas import (
     ScoreEvaluationRequest,
     SectionReadRequest,
     SignOffRequest,
+    StartAutoImprovementRequest,
     StartDispatchRequest,
     StartEvaluationRequest,
     StartRunAcceptedResponse,
     StepRequest,
     StopAllResponse,
     StopRunningRunsResponse,
+    StopStaleRoundsResponse,
+    UpdateAutoSessionInternalRequest,
+    UpdateRoundStateRequest,
     UpdateSettingsRequest,
     UpsertInboxItemRequest,
+    VerdictResponse,
 )
 
 app = FastAPI(title="UnderCover")
@@ -727,3 +742,253 @@ def reset_claims(_handler: CurrentHandler, session: DbSession) -> BulkResetRespo
     claims = db.reset_claims(session)
     notified = agent_client.notify_reset_all([c.claim_id for c in claims])
     return BulkResetResponse(claims=claims, agent_notified=notified)
+
+
+@app.get("/api/improvement/rounds", operation_id="list_improvement_rounds")
+def list_improvement_rounds(
+    _handler: CurrentHandler, session: DbSession
+) -> list[ImprovementRoundDetail]:
+    """Return all self-improvement rounds newest first with proposal diffs."""
+    return improvement.list_rounds(session)
+
+
+@app.get("/api/improvement/rounds/{round_id}", operation_id="get_improvement_round")
+def get_improvement_round(
+    round_id: str, _handler: CurrentHandler, session: DbSession
+) -> ImprovementRoundDetail:
+    """Return full details and proposal diffs for one improvement round."""
+    return improvement.get_round_detail(session, round_id)
+
+
+@app.get(
+    "/api/improvement/auto-sessions/active",
+    operation_id="get_active_auto_session",
+)
+def get_active_auto_session(
+    _handler: CurrentHandler, session: DbSession
+) -> AutoImprovementSessionDetail | None:
+    """Return the currently running Auto Mode session, if any."""
+    return improvement.get_active_auto_session(session)
+
+
+@app.post("/api/improvement/rounds/start", operation_id="start_improvement_round")
+def start_improvement_round(
+    handler: SeniorHandler,
+) -> StartRunAcceptedResponse:
+    """Start one interactive self-improvement round via the Agent Service."""
+    status_code, body = agent_client.start_improvement_round(
+        handler.handler_id, handler.name
+    )
+    if status_code >= _HTTP_ERROR_MIN:
+        raise HTTPException(
+            status_code=status_code,
+            detail=str(body.get("detail") or "Unable to start improvement round."),
+        )
+    return StartRunAcceptedResponse(
+        status=str(body.get("status", "accepted")),
+        run_id=str(body.get("round_id", body.get("run_id", ""))),
+        kind="improvement",
+        concurrency=int(body.get("concurrency", 1)),
+        message=str(body.get("message", "Improvement round started.")),
+    )
+
+
+@app.post("/api/improvement/auto/start", operation_id="start_auto_improvement")
+def start_auto_improvement(
+    payload: StartAutoImprovementRequest, handler: SeniorHandler
+) -> StartRunAcceptedResponse:
+    """Start a multi-round Auto Mode improvement session via the Agent Service."""
+    status_code, body = agent_client.start_auto_improvement(
+        payload.target_rounds,
+        payload.allow_auto_recipe,
+        handler.handler_id,
+        handler.name,
+    )
+    if status_code >= _HTTP_ERROR_MIN:
+        raise HTTPException(
+            status_code=status_code,
+            detail=str(body.get("detail") or "Unable to start Auto Mode session."),
+        )
+    return StartRunAcceptedResponse(
+        status=str(body.get("status", "accepted")),
+        run_id=str(body.get("session_id", body.get("run_id", ""))),
+        kind="auto_improvement",
+        concurrency=int(body.get("concurrency", 1)),
+        message=str(body.get("message", "Auto improvement session started.")),
+    )
+
+
+@app.post(
+    "/api/improvement/rounds/{round_id}/approve",
+    operation_id="approve_improvement_proposal",
+)
+def approve_improvement_proposal(
+    round_id: str, handler: SeniorHandler
+) -> StartRunAcceptedResponse:
+    """Proxy proposal approval to the Agent Service (records nothing if busy)."""
+    status_code, body = agent_client.approve_improvement_proposal(
+        round_id, handler.handler_id, handler.name
+    )
+    if status_code >= _HTTP_ERROR_MIN:
+        raise HTTPException(
+            status_code=status_code,
+            detail=str(body.get("detail") or "Unable to approve proposal."),
+        )
+    return StartRunAcceptedResponse(
+        status=str(body.get("status", "accepted")),
+        run_id=round_id,
+        kind="improvement",
+        concurrency=1,
+        message=str(body.get("message", "Proposal approved; resuming round.")),
+    )
+
+
+@app.post(
+    "/api/improvement/rounds/{round_id}/reject",
+    operation_id="reject_improvement_proposal",
+)
+def reject_improvement_proposal(
+    round_id: str, payload: RejectProposalRequest, handler: SeniorHandler
+) -> StartRunAcceptedResponse:
+    """Proxy proposal rejection to Agent Service (records nothing if busy)."""
+    status_code, body = agent_client.reject_improvement_proposal(
+        round_id, payload.reason, handler.handler_id, handler.name
+    )
+    if status_code >= _HTTP_ERROR_MIN:
+        raise HTTPException(
+            status_code=status_code,
+            detail=str(body.get("detail") or "Unable to reject proposal."),
+        )
+    return StartRunAcceptedResponse(
+        status=str(body.get("status", "accepted")),
+        run_id=round_id,
+        kind="improvement",
+        concurrency=1,
+        message=str(body.get("message", "Proposal rejected; resuming round.")),
+    )
+
+
+@app.post(
+    "/api/improvement/rounds/{round_id}/stop",
+    operation_id="stop_improvement_round",
+)
+def stop_improvement_round(
+    round_id: str, handler: SeniorHandler, session: DbSession
+) -> ImprovementRoundDetail:
+    """Stop an active improvement round (and any parent Auto Mode session)."""
+    stopped = improvement.stop_round(
+        session,
+        round_id,
+        f"Stopped by {handler.name}.",
+        db._WRITE_LOCK,
+    )
+    agent_client.stop_improvement_round(round_id, handler.handler_id, handler.name)
+    return stopped
+
+
+@app.post(
+    "/api/improver/auto-sessions",
+    operation_id="create_improver_auto_session",
+)
+def create_improver_auto_session(
+    payload: CreateAutoSessionInternalRequest, session: DbSession
+) -> AutoImprovementSessionDetail:
+    """Register a new Auto Mode session (internal Agent Service route)."""
+    return improvement.create_auto_session(session, payload, db._WRITE_LOCK)
+
+
+@app.post(
+    "/api/improver/auto-sessions/{session_id}/state",
+    operation_id="update_improver_auto_session",
+)
+def update_improver_auto_session(
+    session_id: str,
+    payload: UpdateAutoSessionInternalRequest,
+    session: DbSession,
+) -> AutoImprovementSessionDetail:
+    """Update an Auto Mode session's status and round count (internal route)."""
+    return improvement.update_auto_session(session, session_id, payload, db._WRITE_LOCK)
+
+
+@app.post("/api/improver/rounds", operation_id="create_improver_round")
+def create_improver_round(
+    payload: CreateRoundInternalRequest, session: DbSession
+) -> ImprovementRoundDetail:
+    """Register a new improvement round with frozen settings snapshot (internal)."""
+    return improvement.create_round(session, payload, db._WRITE_LOCK)
+
+
+@app.post(
+    "/api/improver/rounds/stop-stale",
+    operation_id="stop_stale_improver_rounds",
+)
+def stop_stale_improver_rounds(session: DbSession) -> StopStaleRoundsResponse:
+    """Mark stale running rounds and auto sessions stopped on service startup."""
+    return improvement.stop_stale_running_rounds(session, db._WRITE_LOCK)
+
+
+@app.get(
+    "/api/improver/rounds/{round_id}",
+    operation_id="get_improver_round_internal",
+)
+def get_improver_round_internal(
+    round_id: str, session: DbSession
+) -> ImprovementRoundDetail:
+    """Fetch one improvement round record (internal Agent Service route)."""
+    return improvement.get_round_detail(session, round_id)
+
+
+@app.get(
+    "/api/improver/rounds/{round_id}/context",
+    operation_id="get_improver_context",
+)
+def get_improver_context(round_id: str, session: DbSession) -> OptimizerContextResponse:
+    """Return the rich Optimizer diagnostic context (zero held-out claim details)."""
+    return improvement.build_optimizer_context(session, round_id)
+
+
+@app.post(
+    "/api/improver/rounds/{round_id}/state",
+    operation_id="update_improver_round_state",
+)
+def update_improver_round_state(
+    round_id: str, payload: UpdateRoundStateRequest, session: DbSession
+) -> ImprovementRoundDetail:
+    """Update round stage, cost, or pending proposal; returns 409 if stopped."""
+    return improvement.update_round_state(session, round_id, payload, db._WRITE_LOCK)
+
+
+@app.post(
+    "/api/improver/rounds/{round_id}/proposals/{proposal_id}/decide",
+    operation_id="record_proposal_decision",
+)
+def record_proposal_decision(
+    round_id: str,
+    proposal_id: int,
+    payload: DecideProposalRequest,
+    session: DbSession,
+) -> ImprovementRoundDetail:
+    """Record proposal approval/rejection right before resuming the improver."""
+    return improvement.decide_proposal(
+        session, round_id, proposal_id, payload, db._WRITE_LOCK
+    )
+
+
+@app.post(
+    "/api/improver/rounds/{round_id}/evaluate-check",
+    operation_id="check_improver_eval_budget",
+)
+def check_improver_eval_budget(
+    round_id: str, payload: EvalBudgetCheckRequest, session: DbSession
+) -> EvalBudgetCheckResponse:
+    """Verify round is active and has enough remaining budget for an evaluation."""
+    return improvement.check_round_budget(session, round_id, payload)
+
+
+@app.post(
+    "/api/improver/rounds/{round_id}/verdict",
+    operation_id="apply_improver_verdict",
+)
+def apply_improver_verdict(round_id: str, session: DbSession) -> VerdictResponse:
+    """Apply deterministic keep-or-roll-back verdict from held-out round evals."""
+    return improvement.apply_round_verdict(session, round_id, db._WRITE_LOCK)

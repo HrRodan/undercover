@@ -242,7 +242,7 @@ Implements the complete backend persistence, deterministic governance rules, spe
 Centralizing the keep-or-rollback rule, score aggregation, spending estimator, and Optimizer context assembly in `backend/improvement.py` guarantees deterministic, auditable governance that the LLM improver can never bypass or tamper with. Because the backend snapshots `platform_settings` onto each round at start time, mid-round edits on the Settings page never destabilize an in-flight round. Passing approvals/rejections through the backend to the Agent Service — where the service checks the single-run lock and records the decision before resuming — prevents ghost approvals when a dispatch or evaluation is busy.
 
 #### Success Criteria
-- [ ] Unit tests in `backend/tests/test_improvement.py` verify every rule with hand-worked numbers:
+- [x] Unit tests in `backend/tests/test_improvement.py` verify every rule with hand-worked numbers:
   - Candidate kept when meeting objectives, >= 1 metric improves > noise, and 0 metrics worsen > tolerance.
   - Candidate rolled back when missing an objective, when no metric improves > noise, when any metric worsens > tolerance (testing accuracy/grade as differences and cost/time as fractions of old value), or when `grade is None`.
   - `get_version_scores` averages **only** whole-set (`tiny_only=False`), round-initiated (`is_round_eval=True`) evaluations and ignores ad-hoc Scoreboard or tiny runs.
@@ -251,7 +251,7 @@ Centralizing the keep-or-rollback rule, score aggregation, spending estimator, a
   - Marking a round `stopped` immediately causes subsequent `/api/improver/rounds/{id}/state` writes to fail with `409`, leaves current active version unchanged if stopped before verdict, and preserves it if stopped after verdict.
   - Changing settings after round start does not mutate the open round's frozen `settings_snapshot`.
   - Marcus Oyelaran receives `403` on start round, start auto mode, approve, reject, and stop; unauthenticated callers receive `401`.
-- [ ] `npm run check:python` passes with `>= 80%` coverage.
+- [x] `npm run check:python` passes with `>= 80%` coverage.
 
 ---
 

@@ -344,6 +344,7 @@ class NewConfigVersionSpec:
     approved_by: str | None
     approved_by_name: str | None
     round_id: str | None
+    source: str = "improver"
 
 
 @dataclass(frozen=True)
@@ -356,6 +357,7 @@ class NewRecipeVersionSpec:
     approved_by: str | None
     approved_by_name: str | None
     round_id: str | None
+    source: str = "improver"
 
 
 def create_candidate_config_version(
@@ -379,7 +381,7 @@ def create_candidate_config_version(
             model=spec.model,
             reasoning_effort=spec.reasoning_effort,
             reason=spec.reason,
-            source="improver",
+            source=spec.source,
             status="pending",
             is_current=False,
             proposed_by=spec.proposed_by,

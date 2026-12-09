@@ -509,3 +509,83 @@ class PlatformSettingsRecord(Base):
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_by_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     updated_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class AutoImprovementSessionRecord(Base):
+    """Multi-round automatic improvement session started by a senior handler."""
+
+    __tablename__ = "auto_improvement_sessions"
+
+    session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    status: Mapped[str] = mapped_column(String(32), default="running", index=True)
+    target_rounds: Mapped[int] = mapped_column(Integer, default=3)
+    completed_rounds: Mapped[int] = mapped_column(Integer, default=0)
+    allow_auto_recipe: Mapped[bool] = mapped_column(Boolean, default=False)
+    started_by: Mapped[str] = mapped_column(String(64))
+    started_by_name: Mapped[str] = mapped_column(String(200))
+    stop_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    total_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    started_at: Mapped[str] = mapped_column(String(64))
+    finished_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class ImprovementRoundRecord(Base):
+    """One self-improvement round (manual HITL or part of an Auto Mode session)."""
+
+    __tablename__ = "improvement_rounds"
+
+    round_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    round_number: Mapped[int] = mapped_column(Integer, index=True)
+    thread_id: Mapped[str] = mapped_column(String(128), unique=True)
+    mode: Mapped[str] = mapped_column(String(16), default="manual")
+    auto_session_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), default="running", index=True)
+    stage: Mapped[str] = mapped_column(String(64), default="baseline")
+    stage_detail: Mapped[str] = mapped_column(Text, default="")
+    base_version: Mapped[int] = mapped_column(Integer)
+    candidate_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    recipe_version: Mapped[int] = mapped_column(Integer, default=1)
+    new_recipe_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_by: Mapped[str] = mapped_column(String(64))
+    started_by_name: Mapped[str] = mapped_column(String(200))
+    kept: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    verdict_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    held_out_before_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    held_out_after_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    settings_snapshot_json: Mapped[str] = mapped_column(Text)
+    improver_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    eval_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    judge_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    total_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[str] = mapped_column(String(64))
+    finished_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class ImprovementProposalRecord(Base):
+    """Config or recipe proposal raised by the Improver during one round."""
+
+    __tablename__ = "improvement_proposals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    round_id: Mapped[str] = mapped_column(String(64), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    tool_call_id: Mapped[str] = mapped_column(String(128), default="")
+    proposed_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    proposed_reasoning_effort: Mapped[str | None] = mapped_column(
+        String(32), nullable=True
+    )
+    proposed_text: Mapped[str] = mapped_column(Text)
+    base_text: Mapped[str] = mapped_column(Text)
+    base_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    base_reasoning_effort: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reason: Mapped[str] = mapped_column(Text)
+    decision_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    decision_by_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resulting_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[str] = mapped_column(String(64))
+    decided_at: Mapped[str | None] = mapped_column(String(64), nullable=True)

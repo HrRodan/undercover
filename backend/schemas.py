@@ -1029,3 +1029,277 @@ class RecipeDiffResponse(BaseModel):
     from_version: int
     to_version: int
     diff: TextDiffDetail
+
+
+class AutoImprovementSessionDetail(BaseModel):
+    """Persisted multi-round Auto Mode session state."""
+
+    session_id: str
+    status: str
+    target_rounds: int
+    completed_rounds: int
+    allow_auto_recipe: bool
+    started_by: str
+    started_by_name: str
+    stop_reason: str | None
+    total_cost_usd: float
+    started_at: str
+    finished_at: str | None
+
+
+class ImprovementProposalDetail(BaseModel):
+    """Config or recipe proposal with structured diff and decision audit trail."""
+
+    id: int
+    round_id: str
+    kind: Literal["config", "recipe"]
+    status: str
+    tool_call_id: str
+    proposed_model: str | None
+    proposed_reasoning_effort: str | None
+    proposed_text: str
+    base_model: str | None
+    base_reasoning_effort: str | None
+    reason: str
+    decision_by: str | None
+    decision_by_name: str | None
+    decision_note: str | None
+    resulting_version: int | None
+    diff: TextDiffDetail
+    created_at: str
+    decided_at: str | None
+
+
+class ImprovementRoundDetail(BaseModel):
+    """Complete record of one self-improvement round."""
+
+    round_id: str
+    round_number: int
+    thread_id: str
+    mode: str
+    auto_session_id: str | None
+    status: str
+    stage: str
+    stage_detail: str
+    base_version: int
+    candidate_version: int | None
+    recipe_version: int
+    new_recipe_version: int | None
+    started_by: str
+    started_by_name: str
+    kept: bool | None
+    verdict_reason: str | None
+    held_out_before: VersionScoreSummary | None
+    held_out_after: VersionScoreSummary | None
+    settings_snapshot: PlatformSettingsDetail
+    improver_cost_usd: float
+    eval_cost_usd: float
+    judge_cost_usd: float
+    total_cost_usd: float
+    error_message: str | None
+    pending_proposal: ImprovementProposalDetail | None
+    proposals: list[ImprovementProposalDetail]
+    started_at: str
+    finished_at: str | None
+
+
+class StartAutoImprovementRequest(BaseModel):
+    """Request body for starting an Auto Mode multi-round improvement session."""
+
+    target_rounds: int = Field(ge=1, le=10)
+    allow_auto_recipe: bool
+
+
+class RejectProposalRequest(BaseModel):
+    """Request body for rejecting an improver proposal with handler feedback."""
+
+    reason: str
+
+
+class CreateRoundInternalRequest(BaseModel):
+    """Internal request for Agent Service to register a new improvement round."""
+
+    round_id: str
+    thread_id: str
+    mode: Literal["manual", "auto"]
+    auto_session_id: str | None
+    started_by: str
+    started_by_name: str
+
+
+class CreateAutoSessionInternalRequest(BaseModel):
+    """Internal request for Agent Service to register a new Auto Mode session."""
+
+    session_id: str
+    target_rounds: int = Field(ge=1, le=10)
+    allow_auto_recipe: bool
+    started_by: str
+    started_by_name: str
+
+
+class UpdateAutoSessionInternalRequest(BaseModel):
+    """Internal request to update an Auto Mode session's status and counters."""
+
+    status: Literal["running", "completed", "stopped", "failed"]
+    completed_rounds: int
+    stop_reason: str | None
+
+
+class PendingProposalInput(BaseModel):
+    """Pending proposal payload posted when the Improver hits an HITL interrupt."""
+
+    kind: Literal["config", "recipe"]
+    tool_call_id: str
+    proposed_model: str | None
+    proposed_reasoning_effort: str | None
+    proposed_text: str
+    reason: str
+
+
+class UpdateRoundStateRequest(BaseModel):
+    """Internal request to update round stage, status, cost, or pending proposal."""
+
+    status: Literal["running", "waiting_approval", "completed", "stopped", "failed"]
+    stage: str
+    stage_detail: str
+    add_improver_cost_usd: float
+    error_message: str | None
+    pending_proposal: PendingProposalInput | None
+
+
+class DecideProposalRequest(BaseModel):
+    """Internal request recording approval or rejection right before resuming."""
+
+    decision: Literal["approve", "reject"]
+    handler_id: str
+    handler_name: str
+    note: str
+
+
+class EvalBudgetCheckRequest(BaseModel):
+    """Internal request checking whether an evaluation fits within round budget."""
+
+    model_name: str
+    claim_count: int = Field(ge=0)
+
+
+class EvalBudgetCheckResponse(BaseModel):
+    """Budget check result for pre-evaluation refusal and mid-evaluation cutoffs."""
+
+    allowed: bool
+    stopped: bool
+    estimated_cost_usd: float
+    spent_usd: float
+    remaining_usd: float
+    limit_usd: float
+    message: str
+
+
+class VerdictResponse(BaseModel):
+    """Deterministic keep-or-roll-back verdict computed from held-out scores."""
+
+    round_id: str
+    candidate_version: int
+    active_version: int
+    kept: bool
+    why: str
+    held_out_before: VersionScoreSummary | None
+    held_out_after: VersionScoreSummary | None
+    eval_after: VersionScoreSummary | None
+
+
+class EvalDiagnosticClaim(BaseModel):
+    """Eval-set claim diagnostics exposed to the Improver (never held-out)."""
+
+    source_claim_id: str
+    claim_type: str
+    amount_claimed: float
+    summary: str
+    story: str
+    agent_decision: str | None
+    agent_payout: float | None
+    agent_policy_section: str | None
+    agent_reason: str | None
+    handler_decision: str | None
+    handler_payout: float | None
+    handler_reference: str | None
+    handler_reason: str | None
+    mistake_type: str | None
+    mistake_cost: float | None
+    judge_grade: float | None
+    judge_letter: str | None
+    judge_same_grounds: float | None
+    judge_same_section: float | None
+    model_calls_count: int
+    cost_usd: float
+    work_duration_seconds: float
+
+
+class EvalSetDiagnostics(BaseModel):
+    """Failure patterns, wrong claims, and weakest right claims on eval set."""
+
+    run_id: str
+    claim_count: int
+    accuracy: float | None
+    decision_accuracy: float | None
+    avg_grade: float | None
+    cost_of_mistakes: float | None
+    failure_patterns: dict[str, int]
+    decision_confusion: dict[str, int]
+    wrong_claims: list[EvalDiagnosticClaim]
+    weakest_right_claims: list[EvalDiagnosticClaim]
+
+
+class EarlierRoundSummary(BaseModel):
+    """Compact summary of an earlier improvement round for Optimizer context."""
+
+    round_id: str
+    round_number: int
+    mode: str
+    recipe_version: int
+    candidate_version: int | None
+    model: str | None
+    reasoning_effort: str | None
+    reason: str | None
+    kept: bool | None
+    verdict_reason: str | None
+    held_out_before: VersionScoreSummary | None
+    held_out_after: VersionScoreSummary | None
+    rejected_proposals: list[dict[str, str]]
+
+
+class AllowedModelWithEstimate(BaseModel):
+    """Allowed model metadata paired with an estimated 3-run (75-claim) eval cost."""
+
+    model: str
+    reasoning_efforts: list[str]
+    input_price_per_million: float
+    output_price_per_million: float
+    estimated_three_run_cost_usd: float
+
+
+class OptimizerContextResponse(BaseModel):
+    """Comprehensive diagnostic bundle returned to the Improver's read_results tool."""
+
+    round_id: str
+    round_number: int
+    current_version: AgentRuntimeConfig
+    current_recipe_version: int
+    scores: dict[str, VersionScoreSummary | None]
+    evaluation_set: EvalSetDiagnostics | None
+    earlier_rounds: list[EarlierRoundSummary]
+    objectives_on_held_out: dict[str, float]
+    noise: dict[str, float]
+    tolerance: dict[str, float]
+    rule: str
+    budget_limit_usd: float
+    spent_usd: float
+    budget_left_usd: float
+    models_allowed: list[AllowedModelWithEstimate]
+
+
+class StopStaleRoundsResponse(BaseModel):
+    """Response listing stale running rounds and auto sessions marked stopped."""
+
+    stopped_round_ids: list[str]
+    stopped_session_ids: list[str]

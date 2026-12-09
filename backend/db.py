@@ -177,6 +177,9 @@ def _schema_needs_upgrade(engine: Engine) -> bool:
         "config_rollbacks",
         "recipe_versions",
         "platform_settings",
+        "auto_improvement_sessions",
+        "improvement_rounds",
+        "improvement_proposals",
     }
     if not required_tables.issubset(tables):
         return True

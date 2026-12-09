@@ -143,3 +143,77 @@ def fetch_agent_status() -> dict[str, Any]:
         "active_run_id": None,
         "active_run_kind": None,
     }
+
+
+def _post_agent_json(path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """POST JSON to the Agent Service and return (status_code, body)."""
+    try:
+        res = _get_client().post(path, json=payload)
+        return res.status_code, dict(res.json())
+    except httpx.HTTPError:
+        return (
+            503,
+            {"detail": "Agent service is not running. Start it with `npm run dev`."},
+        )
+
+
+def start_improvement_round(
+    handler_id: str, handler_name: str
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Agent Service to start one interactive HITL improvement round."""
+    return _post_agent_json(
+        "/improvement/rounds/start",
+        {"handler_id": handler_id, "handler_name": handler_name},
+    )
+
+
+def start_auto_improvement(
+    target_rounds: int,
+    allow_auto_recipe: bool,
+    handler_id: str,
+    handler_name: str,
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Agent Service to start a multi-round Auto Mode session."""
+    return _post_agent_json(
+        "/improvement/auto/start",
+        {
+            "target_rounds": target_rounds,
+            "allow_auto_recipe": allow_auto_recipe,
+            "handler_id": handler_id,
+            "handler_name": handler_name,
+        },
+    )
+
+
+def approve_improvement_proposal(
+    round_id: str, handler_id: str, handler_name: str
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Agent Service to approve a pending proposal and resume the round."""
+    return _post_agent_json(
+        f"/improvement/rounds/{round_id}/approve",
+        {"handler_id": handler_id, "handler_name": handler_name},
+    )
+
+
+def reject_improvement_proposal(
+    round_id: str, reason: str, handler_id: str, handler_name: str
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Agent Service to reject a pending proposal with handler feedback."""
+    return _post_agent_json(
+        f"/improvement/rounds/{round_id}/reject",
+        {
+            "reason": reason,
+            "handler_id": handler_id,
+            "handler_name": handler_name,
+        },
+    )
+
+
+def stop_improvement_round(
+    round_id: str, handler_id: str, handler_name: str
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Agent Service to cancel an active improvement round or Auto session."""
+    return _post_agent_json(
+        f"/improvement/rounds/{round_id}/stop",
+        {"handler_id": handler_id, "handler_name": handler_name},
+    )
