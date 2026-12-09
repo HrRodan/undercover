@@ -1250,21 +1250,93 @@ class EvalSetDiagnostics(BaseModel):
     weakest_right_claims: list[EvalDiagnosticClaim]
 
 
+class ClaimDeltaSummary(BaseModel):
+    """Per-claim eval-set outcome change between two configuration versions."""
+
+    source_claim_id: str
+    claim_type: str
+    before_decision: str | None
+    after_decision: str | None
+    handler_decision: str | None
+    before_is_right: bool | None
+    after_is_right: bool | None
+    before_mistake: str | None
+    after_mistake: str | None
+    before_grade: float | None
+    after_grade: float | None
+
+
+class EvalClaimDeltas(BaseModel):
+    """Eval-set claim transitions between two versions (never held-out)."""
+
+    compared_from_version: int
+    compared_to_version: int
+    fixed_claims: list[ClaimDeltaSummary]
+    regressed_claims: list[ClaimDeltaSummary]
+    grade_improved_claims: list[ClaimDeltaSummary]
+    grade_worsened_claims: list[ClaimDeltaSummary]
+
+
+class TestedVersionSummary(BaseModel):
+    """History entry for any previously tested configuration version."""
+
+    version: int
+    parent_version: int | None
+    status: str
+    is_current: bool
+    model: str
+    reasoning_effort: str
+    reason: str
+    diff_added_lines: int
+    diff_removed_lines: int
+    diff_from_parent: str
+    eval_scores: VersionScoreSummary | None
+    held_out_scores: VersionScoreSummary | None
+    manual_eval_runs_count: int
+    eval_claim_deltas_vs_parent: EvalClaimDeltas | None
+
+
+class ScoreboardEvalSummary(BaseModel):
+    """Aggregate metrics for any completed Scoreboard or round evaluation run."""
+
+    run_id: str
+    config_version: int | None
+    dataset: str
+    is_round_eval: bool
+    tiny_only: bool
+    claim_count: int
+    model_name: str
+    reasoning_effort: str
+    accuracy: float | None
+    decision_accuracy: float | None
+    avg_grade: float | None
+    cost_of_mistakes: float | None
+    straight_through_rate: float | None
+    avg_cost_per_claim_usd: float
+    avg_claim_duration_seconds: float
+    started_at: str
+
+
 class EarlierRoundSummary(BaseModel):
-    """Compact summary of an earlier improvement round for Optimizer context."""
+    """Rich summary of an earlier improvement round for Optimizer context."""
 
     round_id: str
     round_number: int
     mode: str
     recipe_version: int
+    base_version: int
     candidate_version: int | None
     model: str | None
     reasoning_effort: str | None
     reason: str | None
+    candidate_diff: str
     kept: bool | None
     verdict_reason: str | None
+    eval_before: VersionScoreSummary | None
+    eval_after: VersionScoreSummary | None
     held_out_before: VersionScoreSummary | None
     held_out_after: VersionScoreSummary | None
+    eval_claim_deltas: EvalClaimDeltas | None
     rejected_proposals: list[dict[str, str]]
 
 
@@ -1288,6 +1360,9 @@ class OptimizerContextResponse(BaseModel):
     scores: dict[str, VersionScoreSummary | None]
     evaluation_set: EvalSetDiagnostics | None
     earlier_rounds: list[EarlierRoundSummary]
+    tested_versions: list[TestedVersionSummary]
+    recent_scoreboard_evals: list[ScoreboardEvalSummary]
+    manual_rollbacks: list[ConfigRollbackDetail]
     objectives_on_held_out: dict[str, float]
     noise: dict[str, float]
     tolerance: dict[str, float]

@@ -206,9 +206,12 @@ describe("Swarm Dispatch Panel, Per-Claim Telemetry & Scoreboard", () => {
     render(<App />);
 
     await waitFor(() => {
+      expect(screen.getByLabelText("Dispatch Run Status")).toBeTruthy();
       expect(
-        screen.getByRole("button", { name: "Start Dispatch" }),
-      ).toBeTruthy();
+        screen
+          .getByRole("button", { name: "Start Dispatch" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
     });
     fireEvent.click(screen.getByRole("button", { name: "Start Dispatch" }));
     await waitFor(() => {

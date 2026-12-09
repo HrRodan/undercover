@@ -144,6 +144,52 @@ def letter_from_probabilities(
     return GRADES[index]
 
 
+def _float_or_zero(value: Any) -> float:
+    """Safely coerce a cost value to a non-negative float."""
+    try:
+        return max(0.0, float(value or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _extract_usage_cost(usage: Any) -> float:
+    """Extract true USD cost from OpenRouter usage, including BYOK upstream cost."""
+    if usage is None:
+        return 0.0
+    if isinstance(usage, Mapping):
+        openrouter_cost = _float_or_zero(usage.get("cost"))
+        is_byok = bool(usage.get("is_byok"))
+        details = usage.get("cost_details")
+    else:
+        openrouter_cost = _float_or_zero(getattr(usage, "cost", None))
+        is_byok = bool(getattr(usage, "is_byok", False))
+        details = getattr(usage, "cost_details", None)
+
+    upstream_cost = 0.0
+    if isinstance(details, Mapping):
+        upstream_cost = _float_or_zero(details.get("upstream_inference_cost"))
+        if upstream_cost <= 0.0:
+            upstream_cost = _float_or_zero(
+                details.get("upstream_inference_prompt_cost")
+            ) + _float_or_zero(details.get("upstream_inference_completions_cost"))
+    elif details is not None:
+        upstream_cost = _float_or_zero(
+            getattr(details, "upstream_inference_cost", None)
+        )
+        if upstream_cost <= 0.0:
+            upstream_cost = _float_or_zero(
+                getattr(details, "upstream_inference_prompt_cost", None)
+            ) + _float_or_zero(
+                getattr(details, "upstream_inference_completions_cost", None)
+            )
+
+    if is_byok:
+        return openrouter_cost + upstream_cost
+    if openrouter_cost > 0.0:
+        return openrouter_cost
+    return upstream_cost
+
+
 def _extract_result(claim_id: str, response: Any) -> JudgeClaimResult:
     """Parse an OpenRouter DecisionsResponse into a JudgeClaimResult."""
     answers = getattr(response, "answers", None)
@@ -161,7 +207,7 @@ def _extract_result(claim_id: str, response: Any) -> JudgeClaimResult:
     same_grounds_raw = getattr(grounds_ans, "noul", None)
     same_section_raw = getattr(section_ans, "noul", None)
     usage = getattr(response, "usage", None)
-    cost_raw = getattr(usage, "cost", 0.0) if usage is not None else 0.0
+    cost_val = _extract_usage_cost(usage)
     return JudgeClaimResult(
         claim_id=claim_id,
         grade=score_val,
@@ -172,7 +218,7 @@ def _extract_result(claim_id: str, response: Any) -> JudgeClaimResult:
         same_section=(
             round(float(same_section_raw), 4) if same_section_raw is not None else None
         ),
-        cost_usd=round(float(cost_raw or 0.0), 6),
+        cost_usd=round(cost_val, 6),
     )
 
 

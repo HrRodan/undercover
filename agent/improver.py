@@ -107,8 +107,24 @@ def build_improver_system_prompt(recipe: str) -> str:
         "(case memory search), and `ask_handler` (disabled during evaluations).\n"
         "- Output: structured `ClaimDecision` containing `decision` "
         "(approve/decline/refer), `payout`, `policy_section`, and `reason`.\n\n"
+        "# What read_results gives you\n"
+        "- The active configuration (`current_version`), its scores, and full "
+        "evaluation-set diagnostics (`wrong_claims`, `weakest_right_claims`, "
+        "`failure_patterns`, `decision_confusion`).\n"
+        "- Full history of previous tests so you learn from every experiment: "
+        "`earlier_rounds` (exact `candidate_diff`, eval & held-out before/after "
+        "scores, `eval_claim_deltas` showing which eval claims were fixed or "
+        "regressed, verdict reasons, and handler-rejected proposals with feedback), "
+        "`tested_versions` (every version tried, its diff from parent, scores, "
+        "and per-claim eval deltas), `recent_scoreboard_evals` (including manual "
+        "Scoreboard evaluations), and `manual_rollbacks` (human overrides and why).\n\n"
         "# Strict principles\n"
         "- Follow your recipe one step at a time, making one tool call per turn.\n"
+        "- Study all prior tests (`earlier_rounds`, `tested_versions`, "
+        "`recent_scoreboard_evals`, `manual_rollbacks`) before proposing a change. "
+        "Never repeat an already-tried or handler-rejected diff or model choice "
+        "without addressing why it failed or was rolled back; build on rules that "
+        "fixed claims and improved grades without causing regressions.\n"
         "- Make general, policy-grounded improvements that help across all claims. "
         "NEVER mention specific claim IDs (such as CLM-xxxx), customer names, or "
         "memorized answers in the Claim Agent's instructions.\n"
@@ -414,7 +430,7 @@ def _build_improver_tools(
 
     @tool
     def read_results() -> str:
-        """Read config, scores, eval failures, earlier rounds, rules, and budget."""
+        """Read config, scores, eval failures, prior test diffs/deltas, and budget."""
         ctx = improver_api.get_optimizer_context(round_id)
         return json.dumps(ctx, indent=2, default=str)
 

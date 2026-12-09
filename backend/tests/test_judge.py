@@ -284,3 +284,27 @@ def test_score_evaluation_persists_grades_excludes_ungraded_and_separates_judge_
     assert body["claims"][0]["judge_letter"] == "A"
     assert body["claims"][2]["judge_grade"] is None
     assert body["claims"][4]["judge_letter"] == "F"
+
+
+def test_judge_extracts_openrouter_byok_upstream_cost() -> None:
+    """Judge cost extractor reads cost_details.upstream_inference_cost on BYOK calls."""
+    byok_resp = SimpleNamespace(
+        answers={
+            "grade": SimpleNamespace(score=2.5, probabilities={"3": 0.7, "2": 0.3}),
+            "same_grounds": SimpleNamespace(noul=0.9),
+            "same_section": SimpleNamespace(noul=0.95),
+        },
+        usage=SimpleNamespace(
+            cost=0.0,
+            is_byok=True,
+            cost_details=SimpleNamespace(
+                upstream_inference_cost=0.00035,
+                upstream_inference_prompt_cost=0.00015,
+                upstream_inference_completions_cost=0.0002,
+            ),
+        ),
+    )
+    res = judge._extract_result("CLM-BYOK-1", byok_resp)  # noqa: SLF001
+    assert res.grade == 2.5
+    assert res.letter == "A"
+    assert res.cost_usd == pytest.approx(0.00035)

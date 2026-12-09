@@ -15,6 +15,7 @@ from backend.models import (
     AutoImprovementSessionRecord,
     ClaimModelCallRecord,
     ClaimRecord,
+    ConfigRollbackRecord,
     ConfigVersionRecord,
     ImprovementProposalRecord,
     ImprovementRoundRecord,
@@ -24,12 +25,15 @@ from backend.schemas import (
     AgentRuntimeConfig,
     AllowedModelWithEstimate,
     AutoImprovementSessionDetail,
+    ClaimDeltaSummary,
+    ConfigRollbackDetail,
     CreateAutoSessionInternalRequest,
     CreateRoundInternalRequest,
     DecideProposalRequest,
     EarlierRoundSummary,
     EvalBudgetCheckRequest,
     EvalBudgetCheckResponse,
+    EvalClaimDeltas,
     EvalDiagnosticClaim,
     EvalSetDiagnostics,
     ImprovementProposalDetail,
@@ -37,7 +41,9 @@ from backend.schemas import (
     OptimizerContextResponse,
     PendingProposalInput,
     PlatformSettingsDetail,
+    ScoreboardEvalSummary,
     StopStaleRoundsResponse,
+    TestedVersionSummary,
     UpdateAutoSessionInternalRequest,
     UpdateRoundStateRequest,
     VerdictResponse,
@@ -54,6 +60,13 @@ _TERMINAL_ROUND_STATUSES = ("completed", "stopped", "failed")
 _DEFAULT_EST_COST_PER_CLAIM = 0.002
 _THREE_RUN_CLAIMS = 75
 _WEAKEST_RIGHT_LIMIT = 5
+_MAX_DIFF_CHARS = 4000
+_MAX_REJECTED_DIFF_CHARS = 1500
+_MAX_TESTED_VERSIONS = 15
+_MAX_EARLIER_ROUNDS = 15
+_MAX_RECENT_EVALS = 25
+_MAX_MANUAL_ROLLBACKS = 10
+_SIGNIFICANT_GRADE_DELTA = 0.5
 
 
 def _utc_now() -> str:
@@ -977,22 +990,220 @@ def _to_diag_claim(
     )
 
 
+def _truncate_text(text: str, limit: int) -> str:
+    """Truncate long unified diffs cleanly while indicating omitted characters."""
+    if len(text) <= limit:
+        return text
+    omitted = len(text) - limit
+    return f"{text[:limit]}\n... ({omitted} more characters omitted)"
+
+
+def _latest_completed_eval_run(
+    session: Session,
+    version: int,
+    *,
+    prefer_round_eval: bool = True,
+    allow_tiny_fallback: bool = False,
+) -> AgentRunRecord | None:
+    """Return latest completed eval-set run for version (strictly dataset == 'eval')."""
+    base_where = [
+        AgentRunRecord.kind == "evaluation",
+        AgentRunRecord.status == "completed",
+        AgentRunRecord.dataset == "eval",
+        AgentRunRecord.config_version == version,
+    ]
+    if prefer_round_eval:
+        round_run = session.scalar(
+            select(AgentRunRecord)
+            .where(
+                *base_where,
+                AgentRunRecord.tiny_only.is_(False),
+                AgentRunRecord.is_round_eval.is_(True),
+            )
+            .order_by(desc(AgentRunRecord.started_at))
+        )
+        if round_run is not None:
+            return round_run
+
+    whole_run = session.scalar(
+        select(AgentRunRecord)
+        .where(*base_where, AgentRunRecord.tiny_only.is_(False))
+        .order_by(desc(AgentRunRecord.started_at))
+    )
+    if whole_run is not None or not allow_tiny_fallback:
+        return whole_run
+
+    return session.scalar(
+        select(AgentRunRecord)
+        .where(*base_where)
+        .order_by(desc(AgentRunRecord.started_at))
+    )
+
+
+def _aggregate_any_whole_set_scores(
+    session: Session, version: int, dataset: str
+) -> VersionScoreSummary | None:
+    """Average completed whole-set runs (round or manual) for one version/dataset."""
+    round_scores = config_versions.aggregate_version_scores(session, version, dataset)
+    if round_scores is not None:
+        return round_scores
+    rows = list(
+        session.scalars(
+            select(AgentRunRecord).where(
+                AgentRunRecord.kind == "evaluation",
+                AgentRunRecord.status == "completed",
+                AgentRunRecord.config_version == version,
+                AgentRunRecord.dataset == dataset,
+                AgentRunRecord.tiny_only.is_(False),
+            )
+        )
+    )
+    if not rows:
+        return None
+    count = len(rows)
+
+    def _mean(vals: list[float | None]) -> float | None:
+        present = [float(v) for v in vals if v is not None]
+        return round(sum(present) / len(present), 4) if present else None
+
+    return VersionScoreSummary(
+        runs_counted=count,
+        decision_accuracy=_mean([r.decision_accuracy for r in rows]),
+        accuracy=_mean([r.accuracy for r in rows]),
+        grade=_mean([r.avg_grade for r in rows]),
+        cost_of_mistakes=_mean([r.cost_of_mistakes for r in rows]),
+        straight_through_rate=_mean([r.straight_through_rate for r in rows]),
+        cost_per_claim=round(
+            sum(float(r.avg_cost_per_claim_usd) for r in rows) / count, 6
+        ),
+        seconds_per_claim=round(
+            sum(float(r.avg_claim_duration_seconds) for r in rows) / count, 3
+        ),
+    )
+
+
+def _classify_claim_delta(
+    prev: AgentRunClaimRecord, curr: AgentRunClaimRecord
+) -> str | None:
+    """Classify one eval-set claim transition between two versions."""
+    if prev.is_right is False and curr.is_right is True:
+        return "fixed"
+    if prev.is_right is True and curr.is_right is False:
+        return "regressed"
+    if (
+        prev.is_right is True
+        and curr.is_right is True
+        and prev.judge_grade is not None
+        and curr.judge_grade is not None
+    ):
+        diff_grade = float(curr.judge_grade) - float(prev.judge_grade)
+        if diff_grade >= _SIGNIFICANT_GRADE_DELTA:
+            return "grade_up"
+        if diff_grade <= -_SIGNIFICANT_GRADE_DELTA:
+            return "grade_down"
+    return None
+
+
+def _compute_eval_claim_deltas(
+    session: Session, from_version: int, to_version: int
+) -> EvalClaimDeltas | None:
+    """Compare eval-set per-claim outcomes between two versions (never held-out)."""
+    before_run = _latest_completed_eval_run(session, from_version)
+    after_run = _latest_completed_eval_run(session, to_version)
+    if before_run is None or after_run is None:
+        return None
+
+    before_rows = {
+        (rc.source_claim_id or rc.claim_id): rc
+        for rc in session.scalars(
+            select(AgentRunClaimRecord).where(
+                AgentRunClaimRecord.run_id == before_run.run_id
+            )
+        )
+    }
+    after_rows = {
+        (rc.source_claim_id or rc.claim_id): rc
+        for rc in session.scalars(
+            select(AgentRunClaimRecord).where(
+                AgentRunClaimRecord.run_id == after_run.run_id
+            )
+        )
+    }
+    shared_ids = sorted(set(before_rows).intersection(after_rows))
+    if not shared_ids:
+        return None
+
+    claim_ids = [after_rows[sid].claim_id for sid in shared_ids]
+    types_by_claim_id = {
+        row.claim_id: row.claim_type
+        for row in session.scalars(
+            select(ClaimRecord).where(ClaimRecord.claim_id.in_(claim_ids))
+        )
+    }
+
+    buckets: dict[str, list[ClaimDeltaSummary]] = {
+        "fixed": [],
+        "regressed": [],
+        "grade_up": [],
+        "grade_down": [],
+    }
+    for sid in shared_ids:
+        prev = before_rows[sid]
+        curr = after_rows[sid]
+        bucket = _classify_claim_delta(prev, curr)
+        if bucket is None:
+            continue
+        buckets[bucket].append(
+            ClaimDeltaSummary(
+                source_claim_id=sid,
+                claim_type=types_by_claim_id.get(curr.claim_id, ""),
+                before_decision=prev.decision,
+                after_decision=curr.decision,
+                handler_decision=curr.handler_decision or prev.handler_decision,
+                before_is_right=prev.is_right,
+                after_is_right=curr.is_right,
+                before_mistake=prev.mistake_type,
+                after_mistake=curr.mistake_type,
+                before_grade=prev.judge_grade,
+                after_grade=curr.judge_grade,
+            )
+        )
+
+    return EvalClaimDeltas(
+        compared_from_version=from_version,
+        compared_to_version=to_version,
+        fixed_claims=buckets["fixed"],
+        regressed_claims=buckets["regressed"],
+        grade_improved_claims=buckets["grade_up"],
+        grade_worsened_claims=buckets["grade_down"],
+    )
+
+
+def _unified_diff_between_versions(
+    configs_by_version: dict[int, ConfigVersionRecord],
+    from_version: int | None,
+    to_version: int | None,
+    *,
+    limit: int = _MAX_DIFF_CHARS,
+) -> str:
+    """Compute a truncated unified diff between two ConfigVersionRecord entries."""
+    if from_version is None or to_version is None:
+        return ""
+    old_cfg = configs_by_version.get(from_version)
+    new_cfg = configs_by_version.get(to_version)
+    if old_cfg is None or new_cfg is None:
+        return ""
+    diff = config_versions.compute_text_diff(old_cfg.instructions, new_cfg.instructions)
+    return _truncate_text(diff.unified_diff, limit)
+
+
 def _build_eval_diagnostics(
     session: Session, version: int
 ) -> EvalSetDiagnostics | None:
     """Build eval-only failure patterns, wrong claims, and 5 weakest right claims."""
     # STRICT ISOLATION: dataset == "eval" ONLY (never "held_out").
-    latest_eval = session.scalar(
-        select(AgentRunRecord)
-        .where(
-            AgentRunRecord.kind == "evaluation",
-            AgentRunRecord.status == "completed",
-            AgentRunRecord.dataset == "eval",
-            AgentRunRecord.tiny_only.is_(False),
-            AgentRunRecord.is_round_eval.is_(True),
-            AgentRunRecord.config_version == version,
-        )
-        .order_by(desc(AgentRunRecord.started_at))
+    latest_eval = _latest_completed_eval_run(
+        session, version, prefer_round_eval=True, allow_tiny_fallback=True
     )
     if latest_eval is None:
         return None
@@ -1047,25 +1258,27 @@ def _build_eval_diagnostics(
 
 
 def _build_earlier_rounds(
-    session: Session, exclude_round_id: str
+    session: Session,
+    exclude_round_id: str,
+    configs_by_version: dict[int, ConfigVersionRecord],
 ) -> list[EarlierRoundSummary]:
-    """Summarize earlier rounds and handler rejection feedback for the Optimizer."""
+    """Summarize earlier rounds, diffs, eval deltas, and handler rejections."""
     past = list(
         session.scalars(
             select(ImprovementRoundRecord)
             .where(ImprovementRoundRecord.round_id != exclude_round_id)
-            .order_by(ImprovementRoundRecord.round_number)
+            .order_by(desc(ImprovementRoundRecord.round_number))
+            .limit(_MAX_EARLIER_ROUNDS)
         )
     )
+    past.reverse()
     summaries: list[EarlierRoundSummary] = []
     for rnd in past:
-        cand_cfg: ConfigVersionRecord | None = None
-        if rnd.candidate_version is not None:
-            cand_cfg = session.scalar(
-                select(ConfigVersionRecord).where(
-                    ConfigVersionRecord.version == rnd.candidate_version
-                )
-            )
+        cand_cfg = (
+            configs_by_version.get(rnd.candidate_version)
+            if rnd.candidate_version is not None
+            else None
+        )
         rejected = list(
             session.scalars(
                 select(ImprovementProposalRecord)
@@ -1076,33 +1289,170 @@ def _build_earlier_rounds(
                 .order_by(ImprovementProposalRecord.id)
             )
         )
+        cand_diff = _unified_diff_between_versions(
+            configs_by_version, rnd.base_version, rnd.candidate_version
+        )
+        eval_before = _aggregate_any_whole_set_scores(session, rnd.base_version, "eval")
+        eval_after = (
+            _aggregate_any_whole_set_scores(session, rnd.candidate_version, "eval")
+            if rnd.candidate_version is not None
+            else None
+        )
+        deltas = (
+            _compute_eval_claim_deltas(session, rnd.base_version, rnd.candidate_version)
+            if rnd.candidate_version is not None
+            else None
+        )
         summaries.append(
             EarlierRoundSummary(
                 round_id=rnd.round_id,
                 round_number=int(rnd.round_number),
                 mode=rnd.mode,
                 recipe_version=int(rnd.recipe_version),
+                base_version=int(rnd.base_version),
                 candidate_version=rnd.candidate_version,
                 model=cand_cfg.model if cand_cfg is not None else None,
                 reasoning_effort=(
                     cand_cfg.reasoning_effort if cand_cfg is not None else None
                 ),
                 reason=cand_cfg.reason if cand_cfg is not None else None,
+                candidate_diff=cand_diff,
                 kept=rnd.kept,
                 verdict_reason=rnd.verdict_reason,
+                eval_before=eval_before,
+                eval_after=eval_after,
                 held_out_before=_parse_score_json(rnd.held_out_before_json),
                 held_out_after=_parse_score_json(rnd.held_out_after_json),
+                eval_claim_deltas=deltas,
                 rejected_proposals=[
                     {
                         "kind": p.kind,
+                        "proposed_model": p.proposed_model or "",
+                        "proposed_reasoning_effort": p.proposed_reasoning_effort or "",
                         "reason": p.reason,
                         "handler_feedback": p.decision_note or "",
+                        "diff_summary": _truncate_text(
+                            config_versions.compute_text_diff(
+                                p.base_text, p.proposed_text
+                            ).unified_diff,
+                            _MAX_REJECTED_DIFF_CHARS,
+                        ),
                     }
                     for p in rejected
                 ],
             )
         )
     return summaries
+
+
+def _build_tested_versions(
+    session: Session, configs_by_version: dict[int, ConfigVersionRecord]
+) -> list[TestedVersionSummary]:
+    """Summarize all tested config versions with diffs, scores, and eval deltas."""
+    ordered = sorted(configs_by_version.values(), key=lambda c: c.version, reverse=True)
+    manual_counts: dict[int, int] = {}
+    for cfg_ver in session.scalars(
+        select(AgentRunRecord.config_version).where(
+            AgentRunRecord.kind == "evaluation",
+            AgentRunRecord.status == "completed",
+            AgentRunRecord.is_round_eval.is_(False),
+            AgentRunRecord.config_version.is_not(None),
+        )
+    ):
+        if cfg_ver is not None:
+            manual_counts[int(cfg_ver)] = manual_counts.get(int(cfg_ver), 0) + 1
+
+    results: list[TestedVersionSummary] = []
+    for cfg in ordered[:_MAX_TESTED_VERSIONS]:
+        eval_scores = _aggregate_any_whole_set_scores(session, cfg.version, "eval")
+        held_out_scores = _aggregate_any_whole_set_scores(
+            session, cfg.version, "held_out"
+        )
+        deltas = (
+            _compute_eval_claim_deltas(session, cfg.parent_version, cfg.version)
+            if cfg.parent_version is not None
+            else None
+        )
+        results.append(
+            TestedVersionSummary(
+                version=int(cfg.version),
+                parent_version=cfg.parent_version,
+                status=cfg.status,
+                is_current=bool(cfg.is_current),
+                model=cfg.model,
+                reasoning_effort=cfg.reasoning_effort,
+                reason=cfg.reason,
+                diff_added_lines=int(cfg.diff_added_lines),
+                diff_removed_lines=int(cfg.diff_removed_lines),
+                diff_from_parent=_unified_diff_between_versions(
+                    configs_by_version, cfg.parent_version, cfg.version
+                ),
+                eval_scores=eval_scores,
+                held_out_scores=held_out_scores,
+                manual_eval_runs_count=manual_counts.get(int(cfg.version), 0),
+                eval_claim_deltas_vs_parent=deltas,
+            )
+        )
+    return results
+
+
+def _build_recent_scoreboard_evals(session: Session) -> list[ScoreboardEvalSummary]:
+    """Summarize recent completed Scoreboard & round eval runs (aggregates only)."""
+    rows = list(
+        session.scalars(
+            select(AgentRunRecord)
+            .where(
+                AgentRunRecord.kind == "evaluation",
+                AgentRunRecord.status == "completed",
+            )
+            .order_by(desc(AgentRunRecord.started_at))
+            .limit(_MAX_RECENT_EVALS)
+        )
+    )
+    return [
+        ScoreboardEvalSummary(
+            run_id=r.run_id,
+            config_version=r.config_version,
+            dataset=r.dataset or "eval",
+            is_round_eval=bool(r.is_round_eval),
+            tiny_only=bool(r.tiny_only),
+            claim_count=int(r.claim_count),
+            model_name=r.model_name,
+            reasoning_effort=r.reasoning_effort,
+            accuracy=r.accuracy,
+            decision_accuracy=r.decision_accuracy,
+            avg_grade=r.avg_grade,
+            cost_of_mistakes=r.cost_of_mistakes,
+            straight_through_rate=r.straight_through_rate,
+            avg_cost_per_claim_usd=float(r.avg_cost_per_claim_usd or 0.0),
+            avg_claim_duration_seconds=float(r.avg_claim_duration_seconds or 0.0),
+            started_at=r.started_at,
+        )
+        for r in rows
+    ]
+
+
+def _build_manual_rollbacks(session: Session) -> list[ConfigRollbackDetail]:
+    """Return recent manual rollbacks so the Improver knows human overrides."""
+    rows = list(
+        session.scalars(
+            select(ConfigRollbackRecord)
+            .order_by(desc(ConfigRollbackRecord.id))
+            .limit(_MAX_MANUAL_ROLLBACKS)
+        )
+    )
+    return [
+        ConfigRollbackDetail(
+            id=r.id,
+            from_version=r.from_version,
+            to_version=r.to_version,
+            reason=r.reason,
+            handler_id=r.handler_id,
+            handler_name=r.handler_name,
+            created_at=r.created_at,
+        )
+        for r in rows
+    ]
 
 
 def build_optimizer_context(
@@ -1115,6 +1465,9 @@ def build_optimizer_context(
     current_rec = session.scalar(
         select(RecipeVersionRecord).where(RecipeVersionRecord.is_current.is_(True))
     )
+    all_configs = {
+        int(c.version): c for c in session.scalars(select(ConfigVersionRecord))
+    }
     _, _, _, spent = compute_live_round_spend(session, rnd)
     limit = float(settings_snap.round_spending_limit_usd)
 
@@ -1143,7 +1496,12 @@ def build_optimizer_context(
         current_recipe_version=current_rec.version if current_rec is not None else 1,
         scores=get_version_scores(session, current_cfg.version),
         evaluation_set=_build_eval_diagnostics(session, current_cfg.version),
-        earlier_rounds=_build_earlier_rounds(session, exclude_round_id=round_id),
+        earlier_rounds=_build_earlier_rounds(
+            session, exclude_round_id=round_id, configs_by_version=all_configs
+        ),
+        tested_versions=_build_tested_versions(session, all_configs),
+        recent_scoreboard_evals=_build_recent_scoreboard_evals(session),
+        manual_rollbacks=_build_manual_rollbacks(session),
         objectives_on_held_out={
             "accuracy": settings_snap.objective_accuracy,
             "grade": settings_snap.objective_grade,

@@ -65,6 +65,91 @@ def test_tracing_config_and_usage_extraction(monkeypatch: pytest.MonkeyPatch) ->
     }
 
 
+def test_openrouter_byok_cost_extraction() -> None:
+    """Verify OpenRouter BYOK upstream_inference_cost and fee handling."""
+    # 1. Free-allowance BYOK: cost=0, actual cost in upstream_inference_cost
+    byok_free = AIMessage(
+        content="ok",
+        response_metadata={
+            "token_usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 200,
+                "total_tokens": 1200,
+                "cost": 0,
+                "is_byok": True,
+                "cost_details": {
+                    "upstream_inference_cost": 0.0042,
+                    "upstream_inference_prompt_cost": 0.0012,
+                    "upstream_inference_completions_cost": 0.003,
+                },
+            }
+        },
+    )
+    assert tracing.extract_message_usage(byok_free)["cost_usd"] == pytest.approx(0.0042)
+
+    # 2. BYOK above free tier: OpenRouter 5% fee + upstream provider charge
+    byok_overage = AIMessage(
+        content="ok",
+        response_metadata={
+            "token_usage": {
+                "cost": 0.0002,
+                "is_byok": True,
+                "cost_details": {"upstream_inference_cost": 0.004},
+            }
+        },
+    )
+    assert tracing.extract_message_usage(byok_overage)["cost_usd"] == pytest.approx(
+        0.0042
+    )
+
+    # 3. BYOK fallback summing prompt + completions when upstream_inference_cost absent
+    byok_parts = AIMessage(
+        content="ok",
+        response_metadata={
+            "token_usage": {
+                "cost": 0,
+                "is_byok": True,
+                "cost_details": {
+                    "upstream_inference_cost": None,
+                    "upstream_inference_prompt_cost": 0.0011,
+                    "upstream_inference_completions_cost": 0.0029,
+                },
+            }
+        },
+    )
+    assert tracing.extract_message_usage(byok_parts)["cost_usd"] == pytest.approx(0.004)
+
+    # 4. Non-BYOK must NOT double-count cost + upstream_inference_cost
+    non_byok = AIMessage(
+        content="ok",
+        response_metadata={
+            "token_usage": {
+                "cost": 0.0015,
+                "is_byok": False,
+                "cost_details": {"upstream_inference_cost": 0.0015},
+            }
+        },
+    )
+    assert tracing.extract_message_usage(non_byok)["cost_usd"] == pytest.approx(0.0015)
+
+    # 5. Edge case: cost=0 without is_byok flag still falls back to upstream cost
+    implicit_byok = AIMessage(
+        content="ok",
+        response_metadata={
+            "token_usage": {
+                "cost": 0,
+                "cost_details": {"upstream_inference_cost": 0.0008},
+            }
+        },
+    )
+    assert tracing.extract_message_usage(implicit_byok)["cost_usd"] == pytest.approx(
+        0.0008
+    )
+
+    total = tracing.extract_llm_usage([byok_free, byok_overage, byok_parts])
+    assert total["llm_cost"] == pytest.approx(0.0124)
+
+
 def test_tracing_span_and_callback_when_enabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -767,3 +767,269 @@ def test_round_verdict_preservation_stale_cleanup_and_proxy_conflict(
     refused = client.post("/api/improvement/rounds/RND-WAIT/approve", headers=dana)
     assert refused.status_code == 409
     assert "DSP-1" in refused.json()["detail"]
+
+
+def _seed_prior_eval_outcomes() -> tuple[list[str], str]:
+    """Seed v1/v2 eval runs, manual eval, per-claim deltas, and held-out sentinel."""
+    with Session(db.get_engine()) as session:
+        eval_templates = list(
+            session.scalars(
+                select(EvalClaimTemplateRecord)
+                .where(EvalClaimTemplateRecord.dataset == "eval")
+                .order_by(EvalClaimTemplateRecord.claim_id)
+            )
+        )[:4]
+        ho_template = session.scalar(
+            select(EvalClaimTemplateRecord)
+            .where(EvalClaimTemplateRecord.dataset == "held_out")
+            .order_by(EvalClaimTemplateRecord.claim_id)
+        )
+        assert ho_template is not None
+
+        for spec in (
+            _EvalRunSeed(
+                "EVL-V1-EVAL",
+                "eval",
+                1,
+                False,
+                True,
+                0.75,
+                1.80,
+                0.002,
+                round_id="RND-HIST-1",
+            ),
+            _EvalRunSeed(
+                "EVL-V1-HO",
+                "held_out",
+                1,
+                False,
+                True,
+                0.80,
+                1.90,
+                0.002,
+                round_id="RND-HIST-1",
+            ),
+            _EvalRunSeed(
+                "EVL-V2-EVAL",
+                "eval",
+                2,
+                False,
+                True,
+                0.75,
+                1.90,
+                0.0021,
+                round_id="RND-HIST-1",
+            ),
+            _EvalRunSeed(
+                "EVL-V2-HO",
+                "held_out",
+                2,
+                False,
+                True,
+                0.82,
+                1.92,
+                0.0021,
+                round_id="RND-HIST-1",
+            ),
+            _EvalRunSeed("EVL-V2-MANUAL", "eval", 2, True, False, 0.80, 2.10, 0.0019),
+        ):
+            _seed_eval_run(session, spec)
+
+        v1_outcomes = [
+            (False, "decline", "wrongful_decline", 0.4),
+            (True, "approve", "exact_match", 2.2),
+            (True, "approve", "exact_match", 1.0),
+            (True, "approve", "exact_match", 2.6),
+        ]
+        v2_outcomes = [
+            (True, "approve", "exact_match", 2.4),
+            (False, "decline", "wrongful_decline", 0.3),
+            (True, "approve", "exact_match", 2.4),
+            (True, "approve", "exact_match", 1.5),
+        ]
+        for idx, tmpl in enumerate(eval_templates):
+            for run_id, outcomes in (
+                ("EVL-V1-EVAL", v1_outcomes),
+                ("EVL-V2-EVAL", v2_outcomes),
+            ):
+                ok, dec, mtype, gr = outcomes[idx]
+                session.add(
+                    AgentRunClaimRecord(
+                        run_id=run_id,
+                        claim_id=f"{run_id}-{tmpl.claim_id}",
+                        source_claim_id=tmpl.claim_id,
+                        status="decided",
+                        decision=dec,
+                        handler_decision="approve",
+                        is_right=ok,
+                        mistake_type=mtype,
+                        judge_grade=gr,
+                    )
+                )
+        session.add(
+            AgentRunClaimRecord(
+                run_id="EVL-V2-HO",
+                claim_id=f"EVL-V2-HO-{ho_template.claim_id}",
+                source_claim_id=ho_template.claim_id,
+                status="decided",
+                decision="decline",
+                handler_decision="approve",
+                handler_reason="SECRET_HELD_OUT_PRIOR_SENTINEL",
+                is_right=False,
+                mistake_type="wrongful_decline",
+            )
+        )
+        session.commit()
+        return [t.claim_id for t in eval_templates], ho_template.claim_id
+
+
+def _create_round1_with_rejected_and_approved_v2(client: TestClient) -> None:
+    """Create Round 1 with one rejected proposal and one approved v2 candidate."""
+    base_instructions = client.get("/api/agent/config/active").json()["instructions"]
+    client.post(
+        "/api/improver/rounds",
+        json={
+            "round_id": "RND-HIST-1",
+            "thread_id": "thr-hist-1",
+            "mode": "manual",
+            "auto_session_id": None,
+            "started_by": "HND-01",
+            "started_by_name": "Dana Whitfield",
+        },
+    )
+    proposals = [
+        (
+            "tc-rej",
+            "medium",
+            f"{base_instructions}\n- Too long rule text for specific airports.",
+            "First overly broad attempt.",
+            "reject",
+            "Do not mention specific airports.",
+        ),
+        (
+            "tc-app",
+            "low",
+            (
+                f"{base_instructions}\n"
+                "- Check carrier delay proof and verify baggage custody carefully."
+            ),
+            "Tighten carrier proof and custody check.",
+            "approve",
+            "",
+        ),
+    ]
+    for tc_id, effort, text, reason, decision, note in proposals:
+        st = client.post(
+            "/api/improver/rounds/RND-HIST-1/state",
+            json={
+                "status": "waiting_approval",
+                "stage": "waiting_config_approval",
+                "stage_detail": "Waiting",
+                "add_improver_cost_usd": 0.01,
+                "error_message": None,
+                "pending_proposal": {
+                    "kind": "config",
+                    "tool_call_id": tc_id,
+                    "proposed_model": "openai/gpt-6-luna",
+                    "proposed_reasoning_effort": effort,
+                    "proposed_text": text,
+                    "reason": reason,
+                },
+            },
+        )
+        prop_id = st.json()["pending_proposal"]["id"]
+        client.post(
+            f"/api/improver/rounds/RND-HIST-1/proposals/{prop_id}/decide",
+            json={
+                "decision": decision,
+                "handler_id": "HND-01",
+                "handler_name": "Dana Whitfield",
+                "note": note,
+            },
+        )
+
+
+def test_optimizer_context_learns_from_prior_tests_without_held_out_leakage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Improver receives prior diffs, claim deltas, manual evals, and rollbacks."""
+    monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "hist.db"))
+    monkeypatch.delenv("MODEL_NAME", raising=False)
+    install_fake_jwks(monkeypatch)
+    db.init_db()
+    client = TestClient(app)
+    dana = auth_headers(DANA_EMAIL)
+
+    _create_round1_with_rejected_and_approved_v2(client)
+    (c0, c1, c2, c3), ho_cid = _seed_prior_eval_outcomes()
+
+    client.post("/api/improver/rounds/RND-HIST-1/verdict")
+    client.post(
+        "/api/improver/rounds/RND-HIST-1/state",
+        json={
+            "status": "completed",
+            "stage": "completed",
+            "stage_detail": "Done",
+            "add_improver_cost_usd": 0.0,
+            "error_message": None,
+            "pending_proposal": None,
+        },
+    )
+    rb = client.post(
+        "/api/config-versions/2/rollback",
+        json={"reason": "Manual test switch to v2 after Scoreboard check."},
+        headers=dana,
+    )
+    assert rb.status_code == 200
+
+    client.post(
+        "/api/improver/rounds",
+        json={
+            "round_id": "RND-HIST-2",
+            "thread_id": "thr-hist-2",
+            "mode": "manual",
+            "auto_session_id": None,
+            "started_by": "HND-01",
+            "started_by_name": "Dana Whitfield",
+        },
+    )
+    ctx_res = client.get("/api/improver/rounds/RND-HIST-2/context")
+    assert ctx_res.status_code == 200
+    ctx = ctx_res.json()
+
+    # 1. Earlier round includes exact candidate diff, eval deltas & rejected feedback
+    r1 = ctx["earlier_rounds"][0]
+    assert r1["base_version"] == 1
+    assert r1["candidate_version"] == 2
+    assert "verify baggage custody carefully" in r1["candidate_diff"]
+    assert r1["rejected_proposals"][0]["handler_feedback"] == (
+        "Do not mention specific airports."
+    )
+    assert "Too long rule text" in r1["rejected_proposals"][0]["diff_summary"]
+    deltas = r1["eval_claim_deltas"]
+    assert [d["source_claim_id"] for d in deltas["fixed_claims"]] == [c0]
+    assert [d["source_claim_id"] for d in deltas["regressed_claims"]] == [c1]
+    assert [d["source_claim_id"] for d in deltas["grade_improved_claims"]] == [c2]
+    assert [d["source_claim_id"] for d in deltas["grade_worsened_claims"]] == [c3]
+
+    # 2. Tested versions include v2 and v1 with diffs, scores & manual eval count
+    versions_by_num = {v["version"]: v for v in ctx["tested_versions"]}
+    assert {1, 2}.issubset(versions_by_num)
+    assert versions_by_num[2]["manual_eval_runs_count"] == 1
+    assert "verify baggage custody carefully" in versions_by_num[2]["diff_from_parent"]
+
+    # 3. Recent Scoreboard evals include both round and manual runs
+    run_ids = {r["run_id"] for r in ctx["recent_scoreboard_evals"]}
+    assert {"EVL-V1-EVAL", "EVL-V2-EVAL", "EVL-V2-MANUAL", "EVL-V2-HO"}.issubset(
+        run_ids
+    )
+
+    # 4. Manual rollbacks are surfaced with handler reason
+    assert ctx["manual_rollbacks"][0]["reason"] == (
+        "Manual test switch to v2 after Scoreboard check."
+    )
+
+    # 5. Strict held-out isolation: zero held-out claim IDs or reasons leak
+    blob = json.dumps(ctx)
+    assert "SECRET_HELD_OUT_PRIOR_SENTINEL" not in blob
+    assert ho_cid not in blob

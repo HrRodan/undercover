@@ -149,15 +149,67 @@ def _int_or_zero(value: Any) -> int:
         return 0
 
 
+def _float_or_zero(value: Any) -> float:
+    """Safely coerce a metadata cost field to a non-negative float."""
+    try:
+        return max(0.0, float(value or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def extract_openrouter_cost(usage: Any) -> float:
+    """Extract true USD cost from OpenRouter usage, including BYOK upstream cost.
+
+    For OpenRouter BYOK requests, ``usage.cost`` only holds OpenRouter's
+    platform fee (``0`` within the free allowance, or 5% above it), while the
+    provider inference cost is reported under
+    ``usage.cost_details.upstream_inference_cost`` (or prompt + completions).
+    """
+    if usage is None:
+        return 0.0
+    if isinstance(usage, dict):
+        openrouter_cost = _float_or_zero(usage.get("cost"))
+        is_byok = bool(usage.get("is_byok"))
+        details = usage.get("cost_details")
+    else:
+        openrouter_cost = _float_or_zero(getattr(usage, "cost", None))
+        is_byok = bool(getattr(usage, "is_byok", False))
+        details = getattr(usage, "cost_details", None)
+
+    upstream_cost = 0.0
+    if isinstance(details, dict):
+        upstream_cost = _float_or_zero(details.get("upstream_inference_cost"))
+        if upstream_cost <= 0.0:
+            upstream_cost = _float_or_zero(
+                details.get("upstream_inference_prompt_cost")
+            ) + _float_or_zero(details.get("upstream_inference_completions_cost"))
+    elif details is not None:
+        upstream_cost = _float_or_zero(
+            getattr(details, "upstream_inference_cost", None)
+        )
+        if upstream_cost <= 0.0:
+            upstream_cost = _float_or_zero(
+                getattr(details, "upstream_inference_prompt_cost", None)
+            ) + _float_or_zero(
+                getattr(details, "upstream_inference_completions_cost", None)
+            )
+
+    if is_byok:
+        return openrouter_cost + upstream_cost
+    if openrouter_cost > 0.0:
+        return openrouter_cost
+    return upstream_cost
+
+
 def extract_message_usage(msg: Any) -> dict[str, Any]:
-    """Extract token counts (including cached/reasoning) and OpenRouter cost."""
+    """Extract token counts (including cached/reasoning) and OpenRouter/BYOK cost."""
     resp_meta = getattr(msg, "response_metadata", None) or {}
     token_usage = resp_meta.get("token_usage") or resp_meta.get("usage") or {}
     usage_meta = getattr(msg, "usage_metadata", None) or {}
 
-    cost_usd = 0.0
-    if isinstance(token_usage, dict):
-        cost_usd = float(token_usage.get("cost") or 0.0)
+    cost_usd = extract_openrouter_cost(token_usage)
+    if cost_usd <= 0.0:
+        cost_usd = extract_openrouter_cost(usage_meta)
 
     if isinstance(usage_meta, dict) and usage_meta:
         input_tokens = _int_or_zero(usage_meta.get("input_tokens"))
@@ -204,7 +256,7 @@ def extract_message_usage(msg: Any) -> dict[str, Any]:
     )
 
     return {
-        "cost_usd": round(max(0.0, cost_usd), 6),
+        "cost_usd": round(max(0.0, cost_usd), 8),
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "reasoning_tokens": reasoning_tokens,
