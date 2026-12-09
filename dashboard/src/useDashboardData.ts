@@ -1,192 +1,40 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  fetchAgentStatus,
   fetchClaimDetail,
-  fetchClaims,
   fetchClaimsManual,
   fetchCustomerDetail,
   fetchEvaluationDetail,
-  fetchEvaluations,
-  fetchHandlers,
-  fetchInboxItems,
-  fetchInstructions,
-  fetchMetricsSummary,
-  fetchPayments,
   fetchPolicyDetail,
-  fetchPolicyWording,
   fetchRunDetail,
-  fetchRuns,
 } from "./api";
+import {
+  DEFAULT_AGENT_STATUS,
+  fetchInitialDashboardBundle,
+  fetchLiveSnapshot,
+  hasActiveLiveWork,
+  type LiveSnapshot,
+  pickLatestDispatchId,
+} from "./dashboardFetchers";
 import type {
   AgentRunDetail,
   AgentRunSummary,
   AgentStatusResponse,
   AggregateMetricsSummary,
+  AllowedModelDetail,
   ClaimDetail as ClaimDetailModel,
   ClaimsManualResponse,
   ClaimSummary,
+  ConfigRollbackDetail,
+  ConfigVersionDetail,
   CustomerDetail,
   HandlerDetail,
   HandlerInboxItem,
   InstructionsResponse,
   PaymentDetail,
+  PlatformSettingsDetail,
   PolicyDetail,
   PolicyWordingResponse,
 } from "./types";
-
-const HANDLER_STORAGE_KEY = "undercover.activeHandlerId";
-
-const DEFAULT_AGENT_STATUS: AgentStatusResponse = {
-  status: "offline",
-  active_workers: 0,
-  queued_claims: 0,
-  max_concurrency: 25,
-  active_claims: [],
-  active_run_id: null,
-  active_run_kind: null,
-};
-
-export function readStoredHandlerId(): string {
-  try {
-    return window.localStorage.getItem(HANDLER_STORAGE_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-export function storeHandlerId(handlerId: string): void {
-  try {
-    window.localStorage.setItem(HANDLER_STORAGE_KEY, handlerId);
-  } catch {
-    // Ignore storage quota or private-mode restrictions.
-  }
-}
-
-async function fetchInitialDashboardBundle() {
-  const [
-    claimsData,
-    handlersData,
-    instructionsData,
-    wordingDoc,
-    inboxData,
-    paymentsData,
-    statusData,
-    metricsData,
-    runsData,
-    evalsData,
-  ] = await Promise.all([
-    fetchClaims(),
-    fetchHandlers(),
-    fetchInstructions(),
-    fetchPolicyWording(),
-    fetchInboxItems().catch(() => [] as HandlerInboxItem[]),
-    fetchPayments().catch(() => [] as PaymentDetail[]),
-    fetchAgentStatus().catch(() => DEFAULT_AGENT_STATUS),
-    fetchMetricsSummary().catch(() => null),
-    fetchRuns().catch(() => [] as AgentRunSummary[]),
-    fetchEvaluations().catch(() => [] as AgentRunSummary[]),
-  ]);
-  return {
-    claimsData,
-    handlersData,
-    instructionsData,
-    wordingDoc,
-    inboxData,
-    paymentsData,
-    statusData,
-    metricsData,
-    runsData,
-    evalsData,
-  };
-}
-
-function pickLatestDispatchId(
-  runsData: AgentRunSummary[],
-  statusData: AgentStatusResponse | null,
-): string | null {
-  if (
-    statusData?.active_run_kind === "dispatch" &&
-    statusData.active_run_id &&
-    runsData.some((r) => r.run_id === statusData.active_run_id)
-  ) {
-    return statusData.active_run_id;
-  }
-  const latest = runsData.find((r) => r.kind === "dispatch");
-  return latest ? latest.run_id : null;
-}
-
-function pickTargetEvalId(
-  evalsData: AgentRunSummary[] | null,
-  currentEvalId: string | null,
-): string | null {
-  if (!evalsData || evalsData.length === 0) return null;
-  if (
-    currentEvalId !== null &&
-    evalsData.some((e) => e.run_id === currentEvalId)
-  ) {
-    return currentEvalId;
-  }
-  return evalsData[0].run_id;
-}
-
-async function fetchLiveSnapshot(
-  targetClaimId: string | null,
-  currentEvalId: string | null,
-) {
-  const [
-    claimsData,
-    inboxData,
-    paymentsData,
-    statusData,
-    metricsData,
-    runsData,
-    evalsData,
-    detail,
-  ] = await Promise.all([
-    fetchClaims().catch(() => null),
-    fetchInboxItems().catch(() => null),
-    fetchPayments().catch(() => null),
-    fetchAgentStatus().catch(() => null),
-    fetchMetricsSummary().catch(() => null),
-    fetchRuns().catch(() => null),
-    fetchEvaluations().catch(() => null),
-    targetClaimId
-      ? fetchClaimDetail(targetClaimId).catch(() => null)
-      : Promise.resolve(null),
-  ]);
-  const dispatchId = runsData
-    ? pickLatestDispatchId(runsData, statusData)
-    : null;
-  const evalId = pickTargetEvalId(evalsData, currentEvalId);
-  const [dispatchDetail, evalDetail] = await Promise.all([
-    dispatchId ? fetchRunDetail(dispatchId).catch(() => null) : null,
-    evalId ? fetchEvaluationDetail(evalId).catch(() => null) : null,
-  ]);
-  return {
-    claimsData,
-    inboxData,
-    paymentsData,
-    statusData,
-    metricsData,
-    runsData,
-    evalsData,
-    detail,
-    dispatchDetail,
-    evalId,
-    evalDetail,
-  };
-}
-
-type LiveSnapshot = Awaited<ReturnType<typeof fetchLiveSnapshot>>;
-
-function resolveInitialHandler(
-  handlersData: HandlerDetail[],
-  storedId: string,
-): string | null {
-  if (handlersData.length === 0) return null;
-  const validStored = handlersData.some((h) => h.handler_id === storedId);
-  return validStored ? null : handlersData[0].handler_id;
-}
 
 function usePollBoost() {
   const [isPollBoosted, setIsPollBoosted] = useState(false);
@@ -213,26 +61,6 @@ function usePollBoost() {
   );
 
   return { isPollBoosted, boostPolling };
-}
-
-function hasActiveLiveWork(args: {
-  isDispatching: boolean;
-  isPollBoosted: boolean;
-  agentStatus: AgentStatusResponse;
-  latestDispatch: AgentRunDetail | null;
-  evaluations: AgentRunSummary[];
-  claims: ClaimSummary[];
-}): boolean {
-  return (
-    args.isDispatching ||
-    args.isPollBoosted ||
-    args.agentStatus.active_workers > 0 ||
-    args.agentStatus.queued_claims > 0 ||
-    Boolean(args.agentStatus.active_run_id) ||
-    args.latestDispatch?.status === "running" ||
-    args.evaluations.some((ev) => ev.status === "running") ||
-    args.claims.some((c) => c.status === "in_progress")
-  );
 }
 
 function useSelectedClaimState(setErrorMessage: (msg: string | null) => void) {
@@ -305,6 +133,36 @@ function useLivePolling(
   }, [enabled, hasLiveWork, refreshLiveData]);
 }
 
+function useConfigAndSettingsState() {
+  const [configVersions, setConfigVersions] = useState<ConfigVersionDetail[]>(
+    [],
+  );
+  const [configRollbacks, setConfigRollbacks] = useState<
+    ConfigRollbackDetail[]
+  >([]);
+  const [platformSettings, setPlatformSettings] =
+    useState<PlatformSettingsDetail | null>(null);
+  const [allowedModels, setAllowedModels] = useState<AllowedModelDetail[]>([]);
+
+  const applyConfigSnapshot = useCallback((snap: LiveSnapshot) => {
+    if (snap.configVersionsData) setConfigVersions(snap.configVersionsData);
+    if (snap.rollbacksData) setConfigRollbacks(snap.rollbacksData);
+    if (snap.settingsData) setPlatformSettings(snap.settingsData);
+  }, []);
+
+  return {
+    configVersions,
+    setConfigVersions,
+    configRollbacks,
+    setConfigRollbacks,
+    platformSettings,
+    setPlatformSettings,
+    allowedModels,
+    setAllowedModels,
+    applyConfigSnapshot,
+  };
+}
+
 export function useDashboardData(enabled = true) {
   const [claims, setClaims] = useState<ClaimSummary[]>([]);
   const [inboxItems, setInboxItems] = useState<HandlerInboxItem[]>([]);
@@ -320,8 +178,6 @@ export function useDashboardData(enabled = true) {
   const [selectedEvaluation, setSelectedEvaluation] =
     useState<AgentRunDetail | null>(null);
   const [handlers, setHandlers] = useState<HandlerDetail[]>([]);
-  const [activeHandlerId, setActiveHandlerId] =
-    useState<string>(readStoredHandlerId);
   const [instructions, setInstructions] = useState<InstructionsResponse>({
     instructions: "",
     claim_instructions: "",
@@ -332,6 +188,7 @@ export function useDashboardData(enabled = true) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const { isPollBoosted, boostPolling } = usePollBoost();
   const sel = useSelectedClaimState(setErrorMessage);
+  const cfg = useConfigAndSettingsState();
 
   const selectedEvalIdRef = useRef<string | null>(null);
   const refreshInFlightRef = useRef(false);
@@ -340,9 +197,7 @@ export function useDashboardData(enabled = true) {
     selectedEvalIdRef.current = runId;
     try {
       const detail = await fetchEvaluationDetail(runId);
-      if (selectedEvalIdRef.current === runId) {
-        setSelectedEvaluation(detail);
-      }
+      if (selectedEvalIdRef.current === runId) setSelectedEvaluation(detail);
     } catch {
       if (selectedEvalIdRef.current === runId) {
         setErrorMessage(`Unable to load evaluation ${runId}`);
@@ -358,6 +213,7 @@ export function useDashboardData(enabled = true) {
       if (snap.statusData) setAgentStatus(snap.statusData);
       if (snap.metricsData) setMetricsSummary(snap.metricsData);
       if (snap.evalsData) setEvaluations(snap.evalsData);
+      cfg.applyConfigSnapshot(snap);
       if (
         snap.detail !== null &&
         snap.detail.claim_id === sel.selectedClaimIdRef.current
@@ -371,7 +227,7 @@ export function useDashboardData(enabled = true) {
         setSelectedEvaluation(snap.evalDetail);
       }
     },
-    [sel.selectedClaimIdRef, sel.setClaimDetail],
+    [cfg.applyConfigSnapshot, sel.selectedClaimIdRef, sel.setClaimDetail],
   );
 
   const refreshLiveData = useCallback(
@@ -394,7 +250,6 @@ export function useDashboardData(enabled = true) {
 
   useEffect(() => {
     if (!enabled) return;
-    const initialStoredHandler = readStoredHandlerId();
     let cancelled = false;
     let retryTimer: number | null = null;
 
@@ -412,18 +267,14 @@ export function useDashboardData(enabled = true) {
           setAgentStatus(bundle.statusData);
           setMetricsSummary(bundle.metricsData);
           setEvaluations(bundle.evalsData);
+          cfg.setConfigVersions(bundle.configVersionsData);
+          cfg.setConfigRollbacks(bundle.rollbacksData);
+          cfg.setPlatformSettings(bundle.settingsData);
+          cfg.setAllowedModels(bundle.allowedModelsData);
           void fetchClaimsManual()
             .then(setManual)
             .catch(() => null);
 
-          const fallback = resolveInitialHandler(
-            bundle.handlersData,
-            initialStoredHandler,
-          );
-          if (fallback) {
-            setActiveHandlerId(fallback);
-            storeHandlerId(fallback);
-          }
           const latestDispatchId = pickLatestDispatchId(
             bundle.runsData,
             bundle.statusData,
@@ -465,6 +316,10 @@ export function useDashboardData(enabled = true) {
     };
   }, [
     enabled,
+    cfg.setAllowedModels,
+    cfg.setConfigRollbacks,
+    cfg.setConfigVersions,
+    cfg.setPlatformSettings,
     sel.loadSelectedClaimBundle,
     sel.selectedClaimIdRef,
     sel.setSelectedClaimId,
@@ -497,9 +352,12 @@ export function useDashboardData(enabled = true) {
     policyDetail: sel.policyDetail,
     customer: sel.customer,
     handlers,
-    activeHandlerId,
-    setActiveHandlerId,
     instructions,
+    configVersions: cfg.configVersions,
+    configRollbacks: cfg.configRollbacks,
+    platformSettings: cfg.platformSettings,
+    setPlatformSettings: cfg.setPlatformSettings,
+    allowedModels: cfg.allowedModels,
     wording,
     manual,
     isDispatching,

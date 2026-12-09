@@ -1,23 +1,39 @@
-import type { HandlerDetail } from "../types";
+import type { ConfigVersionDetail, HandlerDetail } from "../types";
 
 export type ActiveTab =
-  "workspace" | "inbox" | "payouts" | "scoreboard" | "instructions";
+  | "workspace"
+  | "inbox"
+  | "payouts"
+  | "scoreboard"
+  | "configuration"
+  | "settings";
 
 export interface TopbarProps {
   activeTab: ActiveTab;
-  theme: "light" | "dark";
+  effectiveTheme: "light" | "dark";
   pendingInboxCount: number;
   currentHandler: HandlerDetail | null;
+  activeConfig: ConfigVersionDetail | null;
   onSelectTab: (tab: ActiveTab) => void;
   onSignOut: () => void;
   onToggleTheme: () => void;
 }
 
+const NAV_TABS: readonly { id: ActiveTab; label: string }[] = [
+  { id: "workspace", label: "Claims Workspace" },
+  { id: "inbox", label: "Handler Inbox" },
+  { id: "payouts", label: "Payouts Ledger" },
+  { id: "scoreboard", label: "Scoreboard" },
+  { id: "configuration", label: "Configuration" },
+  { id: "settings", label: "Settings" },
+];
+
 export function Topbar({
   activeTab,
-  theme,
+  effectiveTheme,
   pendingInboxCount,
   currentHandler,
+  activeConfig,
   onSelectTab,
   onSignOut,
   onToggleTheme,
@@ -27,64 +43,42 @@ export function Topbar({
       <div className="brand-group">
         <h1 className="brand-title">UnderCover</h1>
         <span className="brand-subtitle">Claims Platform</span>
+        {activeConfig ? (
+          <button
+            type="button"
+            className="config-version-pill mono-num"
+            title={`Active Claim Agent configuration: v${String(activeConfig.version)} (${activeConfig.model} · ${activeConfig.reasoning_effort})`}
+            onClick={() => {
+              onSelectTab("configuration");
+            }}
+          >
+            v{String(activeConfig.version)} · {activeConfig.model}
+          </button>
+        ) : null}
       </div>
 
       <nav className="nav-tabs" aria-label="Main navigation">
-        <button
-          type="button"
-          className={`nav-tab ${activeTab === "workspace" ? "active" : ""}`}
-          aria-current={activeTab === "workspace" ? "page" : undefined}
-          onClick={() => {
-            onSelectTab("workspace");
-          }}
-        >
-          Claims Workspace
-        </button>
-        <button
-          type="button"
-          className={`nav-tab ${activeTab === "inbox" ? "active" : ""}`}
-          aria-current={activeTab === "inbox" ? "page" : undefined}
-          onClick={() => {
-            onSelectTab("inbox");
-          }}
-        >
-          Handler Inbox
-          {pendingInboxCount > 0 ? (
-            <span className="tab-pill pill-amber mono-num">
-              {String(pendingInboxCount)}
-            </span>
-          ) : null}
-        </button>
-        <button
-          type="button"
-          className={`nav-tab ${activeTab === "payouts" ? "active" : ""}`}
-          aria-current={activeTab === "payouts" ? "page" : undefined}
-          onClick={() => {
-            onSelectTab("payouts");
-          }}
-        >
-          Payouts Ledger
-        </button>
-        <button
-          type="button"
-          className={`nav-tab ${activeTab === "scoreboard" ? "active" : ""}`}
-          aria-current={activeTab === "scoreboard" ? "page" : undefined}
-          onClick={() => {
-            onSelectTab("scoreboard");
-          }}
-        >
-          Scoreboard
-        </button>
-        <button
-          type="button"
-          className={`nav-tab ${activeTab === "instructions" ? "active" : ""}`}
-          aria-current={activeTab === "instructions" ? "page" : undefined}
-          onClick={() => {
-            onSelectTab("instructions");
-          }}
-        >
-          Agent Instructions
-        </button>
+        {NAV_TABS.map((item) => {
+          const isCurrent = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav-tab ${isCurrent ? "active" : ""}`}
+              aria-current={isCurrent ? "page" : undefined}
+              onClick={() => {
+                onSelectTab(item.id);
+              }}
+            >
+              {item.label}
+              {item.id === "inbox" && pendingInboxCount > 0 ? (
+                <span className="tab-pill pill-amber mono-num">
+                  {String(pendingInboxCount)}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
       </nav>
 
       <div className="topbar-controls">
@@ -96,7 +90,7 @@ export function Topbar({
         ) : null}
 
         <button type="button" className="btn-secondary" onClick={onToggleTheme}>
-          {theme === "light" ? "Dark mode" : "Light mode"}
+          {effectiveTheme === "light" ? "Dark mode" : "Light mode"}
         </button>
 
         <button type="button" className="btn-secondary" onClick={onSignOut}>

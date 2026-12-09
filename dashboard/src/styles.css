@@ -48,6 +48,25 @@
   --transition-fast: 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-canvas: #090d16;
+    --bg-surface: #111827;
+    --bg-well: #0d131f;
+    --border-hairline: #1e293b;
+    --surface-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+
+    --ink-primary: #f1f5f9;
+    --ink-secondary: #94a3b8;
+
+    --emerald-text: #34d399;
+    --amber-text: #fbbf24;
+    --cyan-text: #38bdf8;
+    --indigo-text: #818cf8;
+    --rose-text: #fb7185;
+  }
+}
+
 [data-theme="dark"] {
   --bg-canvas: #090d16;
   --bg-surface: #111827;
@@ -1194,4 +1213,204 @@ button:disabled {
   border: 1px solid var(--amber-border);
   color: var(--amber-text);
   font-size: 13px;
+}
+
+.config-version-pill {
+  border: 1px solid var(--indigo-border);
+  background: var(--indigo-tint);
+  color: var(--indigo-text);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.action-btn-pair {
+  display: inline-flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(9, 13, 22, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 1000;
+}
+
+.modal-dialog {
+  width: 100%;
+  max-width: 760px;
+  max-height: 85vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.diff-container {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.diff-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--bg-well);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.diff-title-group,
+.diff-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diff-stat-add {
+  color: var(--emerald-text);
+  font-weight: 600;
+}
+
+.diff-stat-remove {
+  color: var(--rose-text);
+  font-weight: 600;
+}
+
+.diff-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+
+.diff-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.diff-meta-old {
+  color: var(--rose-text);
+  text-decoration: line-through;
+}
+
+.diff-meta-new {
+  color: var(--emerald-text);
+  font-weight: 600;
+}
+
+.diff-scroll {
+  max-height: 420px;
+  overflow: auto;
+}
+
+.diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.diff-table th {
+  text-align: left;
+  padding: 6px 10px;
+  background: var(--bg-well);
+  border-bottom: 1px solid var(--border-hairline);
+  color: var(--ink-secondary);
+  font-size: 11px;
+}
+
+.diff-lineno {
+  width: 44px;
+  min-width: 44px;
+  text-align: right;
+  padding: 2px 8px;
+  color: var(--ink-secondary);
+  border-right: 1px solid var(--border-hairline);
+  user-select: none;
+  vertical-align: top;
+}
+
+.diff-marker {
+  width: 22px;
+  text-align: center;
+  font-weight: 700;
+  vertical-align: top;
+  padding: 2px 4px;
+}
+
+.diff-text {
+  padding: 2px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  vertical-align: top;
+}
+
+.diff-add {
+  background-color: var(--emerald-tint);
+  color: var(--ink-primary);
+}
+
+.diff-add .diff-marker {
+  color: var(--emerald-text);
+}
+
+.diff-remove {
+  background-color: var(--rose-tint);
+  color: var(--ink-primary);
+}
+
+.diff-remove .diff-marker {
+  color: var(--rose-text);
+}
+
+.diff-empty {
+  background-color: var(--bg-well);
+}
+
+.diff-empty-msg {
+  margin: 0;
+  padding: 16px;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
 }

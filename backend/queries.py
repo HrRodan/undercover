@@ -21,6 +21,7 @@ from backend.models import (
     HandlerRecord,
     PaymentRecord,
     PlanRecord,
+    PlatformSettingsRecord,
     PolicyRecord,
 )
 from backend.schemas import (
@@ -391,6 +392,11 @@ def list_handlers(session: Session) -> list[HandlerDetail]:
 
 def get_approval_limit(session: Session) -> float:
     """Return the payout threshold above which handler sign-off is required."""
+    settings = session.scalar(
+        select(PlatformSettingsRecord).where(PlatformSettingsRecord.id == 1)
+    )
+    if settings is not None:
+        return float(settings.payout_approval_limit)
     company = session.scalar(select(CompanyRecord).where(CompanyRecord.id == 1))
     return company.payout_approval_limit if company is not None else 1000.0
 

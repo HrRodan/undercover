@@ -10,6 +10,8 @@ DEFAULT_AGENT_SERVICE_URL = "http://127.0.0.1:8002"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "openai/gpt-6-luna"
 DEFAULT_CLAIM_REASONING_EFFORT = "low"
+DEFAULT_IMPROVER_MODEL = "openai/gpt-6.1-terra"
+DEFAULT_IMPROVER_REASONING_EFFORT = "medium"
 DEFAULT_MODEL_TIMEOUT_SECONDS = 120
 DEFAULT_MODEL_MAX_RETRIES = 3
 DEFAULT_MAX_MODEL_CALLS = 30
@@ -33,6 +35,8 @@ class AgentConfig:
     default_model: str
     claim_model_name: str
     claim_reasoning_effort: str | None
+    improver_model_name: str
+    improver_reasoning_effort: str | None
     model_timeout_seconds: int
     model_max_retries: int
     max_model_calls: int
@@ -96,6 +100,8 @@ def get_agent_config() -> AgentConfig:
     base_model = model_override or DEFAULT_MODEL
     claim_override = os.getenv("CLAIM_MODEL_NAME")
     claim_model = claim_override or base_model
+    improver_override = os.getenv("IMPROVER_MODEL_NAME")
+    improver_model = model_override or improver_override or DEFAULT_IMPROVER_MODEL
 
     return AgentConfig(
         backend_url=os.getenv("BACKEND_URL", DEFAULT_BACKEND_URL).rstrip("/"),
@@ -111,6 +117,12 @@ def get_agent_config() -> AgentConfig:
             "CLAIM_REASONING_EFFORT",
             DEFAULT_CLAIM_REASONING_EFFORT,
             claim_override or model_override,
+        ),
+        improver_model_name=improver_model,
+        improver_reasoning_effort=_resolve_reasoning(
+            "IMPROVER_REASONING_EFFORT",
+            DEFAULT_IMPROVER_REASONING_EFFORT,
+            model_override,
         ),
         model_timeout_seconds=int(
             os.getenv("MODEL_TIMEOUT_SECONDS", str(DEFAULT_MODEL_TIMEOUT_SECONDS))

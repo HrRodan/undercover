@@ -314,5 +314,5 @@ def test_agent_records_cost_tokens_and_excludes_sign_off_wait(
     )
     free_detail = client.get("/api/claims/CLM-1004").json()
     assert free_detail["tracking"]["model_name"] == "openrouter/free"
-    assert free_detail["tracking"]["reasoning_effort"] == "none"
+    assert free_detail["tracking"]["reasoning_effort"] == "default"
     assert free_detail["tracking"]["last_run_id"] is None

@@ -10,6 +10,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { type AuthSession, setAuthProviderForTests } from "./supabase";
 import {
+  MOCK_ALLOWED_MODELS,
+  MOCK_CONFIG_V1,
+  MOCK_PLATFORM_SETTINGS,
+} from "./swarmFixtures";
+import {
   makeDetail,
   MOCK_AGENT_STATUS,
   MOCK_CLAIMS,
@@ -51,6 +56,21 @@ const STATIC_GET_MAP: Record<string, unknown> = {
     instructions: "You are the UnderCover Claim Agent.",
     claim_instructions: "You are the UnderCover Claim Agent.",
   },
+  "/api/config-versions": [MOCK_CONFIG_V1],
+  "/api/config-versions/rollbacks": [],
+  "/api/config-versions/diff/1/1": {
+    from_version: 1,
+    to_version: 1,
+    from_model: "openai/gpt-6-luna",
+    to_model: "openai/gpt-6-luna",
+    from_reasoning_effort: "low",
+    to_reasoning_effort: "low",
+    model_changed: false,
+    reasoning_effort_changed: false,
+    diff: { added_lines: 0, removed_lines: 0, lines: [], unified_diff: "" },
+  },
+  "/api/settings": MOCK_PLATFORM_SETTINGS,
+  "/api/allowed-models": MOCK_ALLOWED_MODELS,
   "/api/policy-wording": { version: "2026.1", content: "# Policy Wording" },
   "/api/claims-manual": { version: "2026.2", content: "# Claims Manual" },
 };
@@ -400,11 +420,13 @@ describe("UnderCover Durable Dashboard", () => {
       expect(screen.getByText("Straight-through")).toBeTruthy();
     });
 
-    // Switch to Agent Instructions tab (Claim Agent only, no Queue Agent)
-    fireEvent.click(screen.getByRole("button", { name: "Agent Instructions" }));
+    // Switch to Configuration tab (replaces Agent Instructions)
+    fireEvent.click(screen.getByRole("button", { name: "Configuration" }));
     await waitFor(() => {
-      expect(screen.getByText("Claim Agent Instructions")).toBeTruthy();
-      expect(screen.queryByText(/Queue Agent Instructions/)).toBeNull();
+      expect(screen.getByText("Version History")).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: /Claim Agent Instructions \(v1\)/ }),
+      ).toBeTruthy();
     });
 
     // Toggle Dark mode

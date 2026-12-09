@@ -273,9 +273,9 @@ class ClaimAgentRunner:
         token: RunCancellationToken,
     ) -> None:
         """Background thread creating and running one swarm dispatch via LangGraph."""
-        cfg = get_agent_config()
         final_status = "completed"
         try:
+            runtime_cfg = agent_main.fetch_runtime_config()
             with self._lock:
                 skip_ids = frozenset(self._resuming_claims)
             target_claims = dispatcher._select_dispatchable_claims(skip_ids)[
@@ -290,8 +290,11 @@ class ClaimAgentRunner:
                         "dataset": None,
                         "tiny_only": False,
                         "concurrency": concurrency,
-                        "model_name": cfg.claim_model_name,
-                        "reasoning_effort": cfg.claim_reasoning_effort or "none",
+                        "config_version": int(runtime_cfg.get("version") or 1),
+                        "model_name": str(runtime_cfg.get("model") or ""),
+                        "reasoning_effort": str(
+                            runtime_cfg.get("reasoning_effort") or "default"
+                        ),
                         "claim_ids": target_claims,
                     },
                 )
@@ -311,6 +314,8 @@ class ClaimAgentRunner:
                         cancel_token=token,
                         on_claim_start=self._mark_swarm_claim_start,
                         on_claim_finish=self._mark_swarm_claim_finish,
+                        config_version=int(runtime_cfg.get("version") or 1),
+                        runtime_config=runtime_cfg,
                     )
                 )
             if token.is_cancelled():
@@ -377,10 +382,10 @@ class ClaimAgentRunner:
         token: RunCancellationToken,
     ) -> None:
         """Background thread provisioning copies, dispatching them, and scoring."""
-        cfg = get_agent_config()
         final_status = "completed"
         copy_ids: list[str] = []
         try:
+            runtime_cfg = agent_main.fetch_runtime_config()
             with get_backend_client() as client:
                 prep_res = client.post(
                     "/api/evaluations/prepare",
@@ -389,8 +394,13 @@ class ClaimAgentRunner:
                         "dataset": dataset,
                         "tiny_only": tiny_only,
                         "concurrency": concurrency,
-                        "model_name": cfg.claim_model_name,
-                        "reasoning_effort": cfg.claim_reasoning_effort or "none",
+                        "config_version": int(runtime_cfg.get("version") or 1),
+                        "improvement_round_id": None,
+                        "is_round_eval": False,
+                        "model_name": str(runtime_cfg.get("model") or ""),
+                        "reasoning_effort": str(
+                            runtime_cfg.get("reasoning_effort") or "default"
+                        ),
                     },
                 )
                 prep_res.raise_for_status()
@@ -409,6 +419,8 @@ class ClaimAgentRunner:
                         cancel_token=token,
                         on_claim_start=self._mark_swarm_claim_start,
                         on_claim_finish=self._mark_swarm_claim_finish,
+                        config_version=int(runtime_cfg.get("version") or 1),
+                        runtime_config=runtime_cfg,
                     )
                 )
             if token.is_cancelled():

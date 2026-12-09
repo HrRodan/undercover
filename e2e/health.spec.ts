@@ -213,15 +213,26 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
     })
     .toBe(0);
 
-  // Check Agent Instructions tab (Claim Agent only, no Queue Agent)
-  await page.getByRole("button", { name: "Agent Instructions" }).click();
+  // Check Configuration tab (replaces Agent Instructions; includes versions, diff, and manual)
+  await page.getByRole("button", { name: "Configuration" }).click();
   await expect(
-    page.getByRole("heading", { name: "Claim Agent Instructions" }),
+    page.getByRole("heading", { name: "Configuration", exact: true }),
   ).toBeVisible();
+  await expect(page.getByText("Active: v1")).toBeVisible();
+  await page.getByRole("button", { name: /Claims Handling Manual/ }).click();
   await expect(
-    page.getByRole("heading", { name: "Queue Agent Instructions" }),
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole("heading", { name: "Claims Handling Manual" }),
+    page.getByText(/UnderCover Claims Handling Manual/),
   ).toBeVisible();
+
+  // Check Settings tab -> Allowed Models + Theme toggle
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Settings", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("openai/gpt-6-luna").first()).toBeVisible();
+  await expect(page.getByText("openai/gpt-6.1-terra").first()).toBeVisible();
+  await page.getByRole("button", { name: "Dark", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "Light", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });

@@ -79,6 +79,7 @@ export const MOCK_DISPATCH_RUN: AgentRunDetail = {
   dataset: null,
   tiny_only: false,
   concurrency: 3,
+  config_version: 1,
   model_name: "openai/gpt-6-luna",
   reasoning_effort: "low",
   claim_count: 2,
@@ -164,6 +165,7 @@ export const MOCK_EVAL_SUMMARY: AgentRunSummary = {
   dataset: "held_out",
   tiny_only: true,
   concurrency: 5,
+  config_version: 1,
   model_name: "openai/gpt-6-luna",
   reasoning_effort: "low",
   claim_count: 2,
@@ -265,3 +267,54 @@ export const MOCK_EVAL_DETAIL: AgentRunDetail = {
     in_progress_claims: [],
   },
 };
+
+export const MOCK_CONFIG_V1 = {
+  version: 1,
+  parent_version: null,
+  instructions: "You are the UnderCover Claim Agent.",
+  model: "openai/gpt-6-luna",
+  reasoning_effort: "low",
+  reason: "Initial baseline.",
+  source: "seed",
+  status: "active",
+  is_current: true,
+  proposed_by: "System seed",
+  approved_by: null,
+  approved_by_name: "System seed",
+  round_id: null,
+  diff_added_lines: 0,
+  diff_removed_lines: 0,
+  created_at: "2026-12-09T10:00:00Z",
+  approved_at: "2026-12-09T10:00:00Z",
+  held_out_scores: null,
+  eval_scores: null,
+};
+
+export const MOCK_PLATFORM_SETTINGS = {
+  payout_approval_limit: 1000,
+  objective_accuracy: 0.6,
+  objective_grade: 1.0,
+  noise_accuracy: 0.1,
+  noise_grade: 0.15,
+  noise_cost_per_claim: 0.15,
+  noise_seconds_per_claim: 0.15,
+  tolerance_accuracy: 0.1,
+  tolerance_grade: 0.15,
+  tolerance_cost_per_claim: 1.0,
+  tolerance_seconds_per_claim: 0.25,
+  round_spending_limit_usd: 0.5,
+  improver_eval_concurrency: 25,
+  default_auto_rounds: 3,
+  updated_by: null,
+  updated_by_name: "System seed",
+  updated_at: "2026-12-09T10:00:00Z",
+};
+
+export const MOCK_ALLOWED_MODELS = [
+  {
+    model: "openai/gpt-6-luna",
+    reasoning_efforts: ["low", "medium"],
+    input_price_per_million: 0.1,
+    output_price_per_million: 0.5,
+  },
+];

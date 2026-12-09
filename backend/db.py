@@ -173,8 +173,17 @@ def _schema_needs_upgrade(engine: Engine) -> bool:
         "agent_run_claims",
         "eval_claim_templates",
         "eval_answer_keys",
+        "config_versions",
+        "config_rollbacks",
+        "recipe_versions",
+        "platform_settings",
     }
     if not required_tables.issubset(tables):
+        return True
+    run_cols = {col["name"] for col in inspector.get_columns("agent_runs")}
+    if not {"config_version", "improvement_round_id", "is_round_eval"}.issubset(
+        run_cols
+    ):
         return True
     claim_cols = {col["name"] for col in inspector.get_columns("claims")}
     return not {

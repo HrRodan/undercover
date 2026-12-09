@@ -4,11 +4,15 @@ import type {
   AgentRunSummary,
   AgentStatusResponse,
   AggregateMetricsSummary,
+  AllowedModelDetail,
   BulkResetResponse,
   ClaimDetail,
   ClaimResetResponse,
   ClaimsManualResponse,
   ClaimSummary,
+  ConfigDiffResponse,
+  ConfigRollbackDetail,
+  ConfigVersionDetail,
   CustomerDetail,
   EvalDatasetName,
   HandlerDetail,
@@ -17,11 +21,16 @@ import type {
   InboxRespondResponse,
   InstructionsResponse,
   PaymentDetail,
+  PlatformSettingsDetail,
   PolicyDetail,
   PolicyWordingResponse,
+  RecipeDiffResponse,
+  RecipeVersionDetail,
+  RollbackConfigResponse,
   RunAcceptedResponse,
   StartRunAcceptedResponse,
   StopAllResponse,
+  UpdateSettingsRequest,
 } from "./types";
 
 const USD_FORMATTER = new Intl.NumberFormat("en-US", {
@@ -263,4 +272,66 @@ export async function startEvaluation(
       concurrency,
     }),
   });
+}
+
+export async function fetchConfigVersions(): Promise<ConfigVersionDetail[]> {
+  return requestJson<ConfigVersionDetail[]>("/api/config-versions");
+}
+
+export async function fetchConfigRollbacks(): Promise<ConfigRollbackDetail[]> {
+  return requestJson<ConfigRollbackDetail[]>("/api/config-versions/rollbacks");
+}
+
+export async function fetchConfigDiff(
+  fromVersion: number,
+  toVersion: number,
+): Promise<ConfigDiffResponse> {
+  return requestJson<ConfigDiffResponse>(
+    `/api/config-versions/diff/${String(fromVersion)}/${String(toVersion)}`,
+  );
+}
+
+export async function rollbackConfigVersion(
+  version: number,
+  reason: string,
+): Promise<RollbackConfigResponse> {
+  return requestJson<RollbackConfigResponse>(
+    `/api/config-versions/${String(version)}/rollback`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    },
+  );
+}
+
+export async function fetchRecipeVersions(): Promise<RecipeVersionDetail[]> {
+  return requestJson<RecipeVersionDetail[]>("/api/improvement/recipes");
+}
+
+export async function fetchRecipeDiff(
+  fromVersion: number,
+  toVersion: number,
+): Promise<RecipeDiffResponse> {
+  return requestJson<RecipeDiffResponse>(
+    `/api/improvement/recipes/diff/${String(fromVersion)}/${String(toVersion)}`,
+  );
+}
+
+export async function fetchPlatformSettings(): Promise<PlatformSettingsDetail> {
+  return requestJson<PlatformSettingsDetail>("/api/settings");
+}
+
+export async function updatePlatformSettings(
+  payload: UpdateSettingsRequest,
+): Promise<PlatformSettingsDetail> {
+  return requestJson<PlatformSettingsDetail>("/api/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAllowedModels(): Promise<AllowedModelDetail[]> {
+  return requestJson<AllowedModelDetail[]>("/api/allowed-models");
 }

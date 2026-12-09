@@ -1,0 +1,26 @@
+[
+  {
+    "model": "openai/gpt-6-luna",
+    "reasoning_efforts": ["low", "medium"],
+    "input_price_per_million": 0.1,
+    "output_price_per_million": 0.5
+  },
+  {
+    "model": "meta/muse-ember",
+    "reasoning_efforts": ["low", "medium"],
+    "input_price_per_million": 0.1,
+    "output_price_per_million": 0.5
+  },
+  {
+    "model": "anthropic/claude-haiku-5.5",
+    "reasoning_efforts": ["low", "medium"],
+    "input_price_per_million": 0.1,
+    "output_price_per_million": 0.5
+  },
+  {
+    "model": "openai/gpt-6.1-terra",
+    "reasoning_efforts": ["low"],
+    "input_price_per_million": 1.0,
+    "output_price_per_million": 5.0
+  }
+]

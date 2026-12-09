@@ -57,6 +57,7 @@ __all__ = [
     "calculate_payout",
     "fetch_claim_system_prompt",
     "fetch_instructions",
+    "fetch_runtime_config",
     "model",
     "qdrant_find",
     "recover_claim",
@@ -108,17 +109,40 @@ def fetch_instructions() -> str:
     return str(payload.get("claim_instructions") or payload["instructions"])
 
 
+def fetch_runtime_config(version: int | None = None) -> dict[str, Any]:
+    """Fetch score-free runtime configuration for the active or given version."""
+    cfg = get_agent_config()
+    path = (
+        "/api/agent/config/active"
+        if version is None
+        else f"/api/agent/config/{version}"
+    )
+    with get_backend_client() as client:
+        response = client.get(path)
+        if response.is_success:
+            data: dict[str, Any] = response.json()
+            return data
+    return {
+        "version": version or 1,
+        "instructions": fetch_instructions(),
+        "model": cfg.claim_model_name,
+        "reasoning_effort": cfg.claim_reasoning_effort or "default",
+    }
+
+
 def model(
     reasoning_effort: str | None = None,
     http_client: httpx.Client | None = None,
+    model_name: str | None = None,
 ) -> ChatOpenAI:
     """Return the configured OpenRouter ChatOpenAI model for the Claim Agent."""
     cfg = get_agent_config()
-    effort = (
+    raw_effort = (
         reasoning_effort if reasoning_effort is not None else cfg.claim_reasoning_effort
     )
+    effort = None if raw_effort in (None, "", "default") else raw_effort
     return ChatOpenAI(
-        model=cfg.claim_model_name,
+        model=model_name or cfg.claim_model_name,
         base_url=cfg.openrouter_base_url,
         api_key=SecretStr(os.environ.get("OPENROUTER_API_KEY", "missing-key")),
         reasoning_effort=effort,
@@ -185,16 +209,24 @@ def _build_trace_spec(
     thread_id: str,
     phase: str,
     options: ClaimTraceOptions,
+    runtime_config: dict[str, Any] | None = None,
 ) -> TraceSpec:
     """Construct a Langfuse TraceSpec grouping all work for one claim session."""
     cfg = get_agent_config()
-    effort_label = cfg.claim_reasoning_effort or "none"
+    model_label = str((runtime_config or {}).get("model") or cfg.claim_model_name)
+    effort_label = str(
+        (runtime_config or {}).get("reasoning_effort")
+        or cfg.claim_reasoning_effort
+        or "default"
+    )
+    config_ver = int((runtime_config or {}).get("version") or 1)
     tags = [
         "undercover",
         "claim-agent",
         phase,
-        cfg.claim_model_name,
+        model_label,
         f"reasoning:{effort_label}",
+        f"v{config_ver}",
         *options.tags,
     ]
     if options.run_id and options.run_id not in tags:
@@ -203,8 +235,9 @@ def _build_trace_spec(
         "claim_id": claim_id,
         "thread_id": thread_id,
         "phase": phase,
-        "model": cfg.claim_model_name,
+        "model": model_label,
         "reasoning_effort": effort_label,
+        "config_version": config_ver,
         **options.extra_metadata,
     }
     if options.run_id:
@@ -231,6 +264,8 @@ class ClaimRunOptions:
     trace_options: ClaimTraceOptions | None = None
     run_id: str | None = None
     is_eval: bool = False
+    config_version: int | None = None
+    runtime_config: dict[str, Any] | None = None
 
 
 def _current_attempt_number(claim_id: str) -> int:
@@ -281,6 +316,7 @@ def _classify_error_outcome(exc: Exception) -> str:
 def _resolve_active_llm(
     opts: ClaimRunOptions,
     timeout_seconds: int,
+    runtime_config: dict[str, Any],
 ) -> tuple[BaseChatModel, httpx.Client | None]:
     """Return the LLM and optional managed HTTP client bound to cancel_token."""
     if opts.llm is not None:
@@ -289,7 +325,14 @@ def _resolve_active_llm(
     cancel_token = get_cancel_token()
     if cancel_token is not None:
         cancel_token.register_client(managed_client)
-    return model(http_client=managed_client), managed_client
+    return (
+        model(
+            reasoning_effort=str(runtime_config.get("reasoning_effort") or "default"),
+            http_client=managed_client,
+            model_name=str(runtime_config.get("model") or ""),
+        ),
+        managed_client,
+    )
 
 
 def _resolve_trace_options(
@@ -326,22 +369,34 @@ def _invoke_claim_graph(
     """Run or resume the compiled claim graph with durability='sync' and tracing."""
     opts = run_options or ClaimRunOptions()
     cfg = get_agent_config()
+    runtime_cfg = opts.runtime_config or fetch_runtime_config(opts.config_version)
     saver = opts.checkpointer or new_checkpointer()
     cancel_token = get_cancel_token()
     active_llm, managed_http_client = _resolve_active_llm(
-        opts, cfg.model_timeout_seconds
+        opts, cfg.model_timeout_seconds, runtime_cfg
     )
     effective_trace_opts, effective_run_id = _resolve_trace_options(opts)
+    eff_model = str(runtime_cfg.get("model") or cfg.claim_model_name)
+    eff_effort = str(
+        runtime_cfg.get("reasoning_effort") or cfg.claim_reasoning_effort or "default"
+    )
+    eff_version = int(runtime_cfg.get("version") or opts.config_version or 1)
     telemetry_ctx = RunTelemetryContext(
         run_id=effective_run_id,
         attempt_number=_current_attempt_number(claim_id),
         phase=phase,
-        model_name=cfg.claim_model_name,
-        reasoning_effort=cfg.claim_reasoning_effort or "none",
+        model_name=eff_model,
+        reasoning_effort=eff_effort,
+        config_version=eff_version,
+        instructions_override=str(runtime_cfg["instructions"])
+        if "instructions" in runtime_cfg
+        else None,
         is_eval=opts.is_eval,
     )
     graph = build_claim_graph(active_llm, saver, telemetry_ctx=telemetry_ctx)
-    trace_spec = _build_trace_spec(claim_id, thread_id, phase, effective_trace_opts)
+    trace_spec = _build_trace_spec(
+        claim_id, thread_id, phase, effective_trace_opts, runtime_cfg
+    )
     started_at = datetime.now(UTC).isoformat()
     started = time.perf_counter()
 
@@ -491,6 +546,8 @@ def work_claim_for_run(
         trace_options=trace_opts,
         run_id=trace_opts.run_id,
         is_eval=is_eval or base_opts.is_eval,
+        config_version=base_opts.config_version,
+        runtime_config=base_opts.runtime_config,
     )
     graph = build_claim_graph(opts.llm or model(), saver)
     state_cfg: RunnableConfig = {"configurable": {"thread_id": effective_thread}}

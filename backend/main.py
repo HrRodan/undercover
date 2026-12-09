@@ -6,13 +6,22 @@ from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy.orm import Session
 
 from agent.tracing import TraceSpec, flush_traces, traced_span
-from backend import agent_client, db, payout, prechecks
-from backend.auth import CurrentHandler
+from backend import (
+    agent_client,
+    config_versions,
+    db,
+    payout,
+    prechecks,
+    settings_store,
+)
+from backend.auth import CurrentHandler, SeniorHandler
 from backend.schemas import (
     AgentRunDetail,
     AgentRunSummary,
+    AgentRuntimeConfig,
     AgentStatusResponse,
     AggregateMetricsSummary,
+    AllowedModelDetail,
     BulkResetResponse,
     ClaimContextResponse,
     ClaimDecisionResponse,
@@ -22,7 +31,10 @@ from backend.schemas import (
     ClaimsManualResponse,
     ClaimSummary,
     ClaimWorkSegmentDetail,
+    ConfigDiffResponse,
     ConfigResponse,
+    ConfigRollbackDetail,
+    ConfigVersionDetail,
     CreateRunRequest,
     CustomerDetail,
     DecisionRequest,
@@ -40,14 +52,19 @@ from backend.schemas import (
     PayoutCalculationRequest,
     PayoutCalculationResponse,
     PayRequest,
+    PlatformSettingsDetail,
     PolicyDetail,
     PolicyWordingResponse,
     PrepareEvaluationRequest,
     PrepareEvaluationResponse,
+    RecipeDiffResponse,
+    RecipeVersionDetail,
     RecordModelCallRequest,
     RecordWorkSegmentRequest,
     RegisterRunClaimsRequest,
     ResetSelectedClaimsRequest,
+    RollbackConfigRequest,
+    RollbackConfigResponse,
     RunAcceptedResponse,
     RunAllClaimsRequest,
     RunSelectedClaimsRequest,
@@ -60,6 +77,7 @@ from backend.schemas import (
     StepRequest,
     StopAllResponse,
     StopRunningRunsResponse,
+    UpdateSettingsRequest,
     UpsertInboxItemRequest,
 )
 
@@ -282,6 +300,102 @@ def record_claim_section_read(
 def get_instructions(session: DbSession) -> InstructionsResponse:
     """Return the read-only system instructions for the UnderCover Claim Agent."""
     return db.get_instructions_doc(session)
+
+
+@app.get("/api/agent/config/active", operation_id="get_active_agent_config")
+def get_active_agent_config(session: DbSession) -> AgentRuntimeConfig:
+    """Return the score-free active configuration for the Claim Agent."""
+    return config_versions.get_agent_runtime_config(session)
+
+
+@app.get("/api/agent/config/{version}", operation_id="get_agent_config_version")
+def get_agent_config_version(version: int, session: DbSession) -> AgentRuntimeConfig:
+    """Return one score-free configuration version for the Claim Agent."""
+    return config_versions.get_agent_runtime_config(session, version=version)
+
+
+@app.get("/api/config-versions", operation_id="list_config_versions")
+def list_config_versions(session: DbSession) -> list[ConfigVersionDetail]:
+    """Return all Claim Agent configuration versions with held-out scores."""
+    return config_versions.list_config_versions(session)
+
+
+@app.get("/api/config-versions/rollbacks", operation_id="list_config_rollbacks")
+def list_config_rollbacks(session: DbSession) -> list[ConfigRollbackDetail]:
+    """Return the audit log of manual configuration rollbacks newest first."""
+    return config_versions.list_config_rollbacks(session)
+
+
+@app.get(
+    "/api/config-versions/diff/{from_version}/{to_version}",
+    operation_id="diff_config_versions",
+)
+def diff_config_versions(
+    from_version: int, to_version: int, session: DbSession
+) -> ConfigDiffResponse:
+    """Compute a structured difflib comparison between two configuration versions."""
+    return config_versions.diff_config_versions(session, from_version, to_version)
+
+
+@app.get("/api/config-versions/{version}", operation_id="get_config_version")
+def get_config_version(version: int, session: DbSession) -> ConfigVersionDetail:
+    """Return a single Claim Agent configuration version with its scores."""
+    return config_versions.get_config_version(session, version)
+
+
+@app.post(
+    "/api/config-versions/{version}/rollback",
+    operation_id="rollback_config_version",
+)
+def rollback_config_version(
+    version: int,
+    payload: RollbackConfigRequest,
+    handler: SeniorHandler,
+    session: DbSession,
+) -> RollbackConfigResponse:
+    """Roll back the active Claim Agent configuration to an earlier version."""
+    return config_versions.rollback_to_version(
+        session, version, payload.reason, handler, db._WRITE_LOCK
+    )
+
+
+@app.get("/api/improvement/recipes", operation_id="list_recipe_versions")
+def list_recipe_versions(session: DbSession) -> list[RecipeVersionDetail]:
+    """Return all improver recipe versions ordered newest first."""
+    return config_versions.list_recipe_versions(session)
+
+
+@app.get(
+    "/api/improvement/recipes/diff/{from_version}/{to_version}",
+    operation_id="diff_recipe_versions",
+)
+def diff_recipe_versions(
+    from_version: int, to_version: int, session: DbSession
+) -> RecipeDiffResponse:
+    """Compute a structured difflib comparison between two recipe versions."""
+    return config_versions.diff_recipe_versions(session, from_version, to_version)
+
+
+@app.get("/api/settings", operation_id="get_platform_settings")
+def get_platform_settings(session: DbSession) -> PlatformSettingsDetail:
+    """Return the current operational and self-improvement settings."""
+    return settings_store.get_settings(session)
+
+
+@app.put("/api/settings", operation_id="update_platform_settings")
+def update_platform_settings(
+    payload: UpdateSettingsRequest,
+    handler: SeniorHandler,
+    session: DbSession,
+) -> PlatformSettingsDetail:
+    """Update editable platform and improvement settings as a senior handler."""
+    return settings_store.update_settings(session, payload, handler, db._WRITE_LOCK)
+
+
+@app.get("/api/allowed-models", operation_id="list_allowed_models")
+def list_allowed_models() -> list[AllowedModelDetail]:
+    """Return the read-only list of models allowed for the Claim Agent."""
+    return settings_store.get_allowed_models()
 
 
 @app.post("/api/claims/{claim_id}/steps", operation_id="record_claim_step")

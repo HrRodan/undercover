@@ -58,6 +58,10 @@ class DispatchOptions:
     retry_initial_interval: float = DEFAULT_RETRY_INITIAL_INTERVAL
     on_claim_start: Callable[[str], None] | None = None
     on_claim_finish: Callable[[str], None] | None = None
+    config_version: int | None = None
+    runtime_config: dict[str, Any] | None = None
+    extra_tags: tuple[str, ...] = ()
+    should_stop: Callable[[], bool] | None = None
 
 
 def _select_dispatchable_claims(skip_claim_ids: frozenset[str]) -> list[str]:
@@ -155,6 +159,13 @@ class _SwarmPass:
             checkpointer=options.checkpointer,
             run_id=options.run_id,
             is_eval=options.is_eval,
+            config_version=options.config_version,
+            runtime_config=options.runtime_config,
+            trace_options=(
+                agent_main.ClaimTraceOptions(tags=list(options.extra_tags))
+                if options.extra_tags
+                else None
+            ),
         )
 
     def _emit(self, entry: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
@@ -208,7 +219,9 @@ class _SwarmPass:
         claim_id = str(state["claim_id"])
         started = datetime.now(UTC).isoformat()
         token = self._options.cancel_token
-        if token is not None and token.is_cancelled():
+        if (token is not None and token.is_cancelled()) or (
+            self._options.should_stop is not None and self._options.should_stop()
+        ):
             return self._emit(
                 {
                     "claim_id": claim_id,

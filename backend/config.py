@@ -21,6 +21,12 @@ DEFAULT_CUSTOMERS_FILE = "customers.json"
 DEFAULT_PLANS_FILE = "plans.json"
 DEFAULT_HANDLERS_FILE = "handlers.json"
 DEFAULT_COMPANY_FILE = "company.json"
+DEFAULT_ALLOWED_MODELS_FILE = "allowed_models.json"
+DEFAULT_IMPROVEMENT_SETTINGS_FILE = "improvement_settings.json"
+DEFAULT_INITIAL_INSTRUCTIONS_FILE = "initial_instructions.md"
+DEFAULT_INITIAL_RECIPE_FILE = "initial_recipe.md"
+DEFAULT_JUDGE_MODEL = "liquid/d1.3-ultra"
+DEFAULT_OPENROUTER_DECISIONS_URL = "https://openrouter.ai"
 
 _SCHEMA_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 
@@ -65,7 +71,14 @@ class BackendConfig:
     plans_file: str
     handlers_file: str
     company_file: str
+    allowed_models_file: str
+    improvement_settings_file: str
+    initial_instructions_file: str
+    initial_recipe_file: str
     supabase_url: str
+    openrouter_decisions_url: str
+    judge_model: str
+    model_name_override: str | None
 
 
 def _resolve_database_url() -> str | None:
@@ -123,5 +136,25 @@ def get_backend_config() -> BackendConfig:
         plans_file=os.getenv("UNDERCOVER_PLANS_FILE", DEFAULT_PLANS_FILE),
         handlers_file=os.getenv("UNDERCOVER_HANDLERS_FILE", DEFAULT_HANDLERS_FILE),
         company_file=os.getenv("UNDERCOVER_COMPANY_FILE", DEFAULT_COMPANY_FILE),
+        allowed_models_file=os.getenv(
+            "UNDERCOVER_ALLOWED_MODELS_FILE", DEFAULT_ALLOWED_MODELS_FILE
+        ),
+        improvement_settings_file=os.getenv(
+            "UNDERCOVER_IMPROVEMENT_SETTINGS_FILE", DEFAULT_IMPROVEMENT_SETTINGS_FILE
+        ),
+        initial_instructions_file=os.getenv(
+            "UNDERCOVER_INITIAL_INSTRUCTIONS_FILE", DEFAULT_INITIAL_INSTRUCTIONS_FILE
+        ),
+        initial_recipe_file=os.getenv(
+            "UNDERCOVER_INITIAL_RECIPE_FILE", DEFAULT_INITIAL_RECIPE_FILE
+        ),
         supabase_url=os.getenv("VITE_SUPABASE_URL", "").strip().rstrip("/"),
+        openrouter_decisions_url=os.getenv(
+            "OPENROUTER_DECISIONS_URL", DEFAULT_OPENROUTER_DECISIONS_URL
+        )
+        .strip()
+        .rstrip("/"),
+        judge_model=os.getenv("JUDGE_MODEL", DEFAULT_JUDGE_MODEL).strip()
+        or DEFAULT_JUDGE_MODEL,
+        model_name_override=(os.getenv("MODEL_NAME", "").strip() or None),
     )

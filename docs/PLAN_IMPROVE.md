@@ -159,17 +159,17 @@ Introduces first-class versioned Claim Agent configurations (`instructions`, `mo
 Making configuration versions and rollback first-class before building the improver guarantees that the Claim Agent, Dispatcher, Scoreboard, and UI all speak the exact same versioned contract. Separating `/api/agent/config/{version}` (which returns only `version`, `instructions`, `model`, `reasoning_effort` — zero scores) preserves the strict information boundary between the Claim Agent and evaluation metrics. Implementing manual rollback as an audited pointer move (`is_current` + `config_rollbacks` + `parent_version` lineage) preserves existing held-out baselines on older versions, prevents wasteful re-evaluation, and lets any two versions be diffed cleanly.
 
 #### Success Criteria
-- [ ] Seeding (`npm run seed`) creates Config Version 1 (`openai/gpt-6-luna`, `low`, instructions from `data/initial_instructions.md`), Recipe Version 1 (from `data/initial_recipe.md`), and `platform_settings` (approval limit `$1,000`, lab objectives/noise/tolerance, `$0.50` round limit, `N=25`, `default_auto_rounds=3`).
-- [ ] Unit/API tests verify:
+- [x] Seeding (`npm run seed`) creates Config Version 1 (`openai/gpt-6-luna`, `low`, instructions from `data/initial_instructions.md`), Recipe Version 1 (from `data/initial_recipe.md`), and `platform_settings` (approval limit `$1,000`, lab objectives/noise/tolerance, `$0.50` round limit, `N=25`, `default_auto_rounds=3`).
+- [x] Unit/API tests verify:
   - `GET /api/agent/config/active` and `GET /api/agent/config/1` return `version`, `instructions`, `model`, `reasoning_effort` and **zero** score or handler-decision fields.
   - `GET /api/config-versions/diff/{from}/{to}` returns accurate `difflib` hunks, line numbers, `+added/-removed` counts, and model/effort change indicators.
   - `POST /api/config-versions/1/rollback` moves active version back to `v1`, logs an entry in `config_rollbacks` with handler name & timestamp, and refuses Marcus Oyelaran with `403`.
   - Updating `payout_approval_limit` via `PUT /api/settings` (as Dana Whitfield) immediately applies to the next `POST /api/claims/{id}/decision` call; Marcus Oyelaran receives `403`.
   - Setting `MODEL_NAME` restricts `GET /api/allowed-models` to that single model at `default` reasoning effort and `$0.00` price.
   - Dispatches and Scoreboard evaluations record `config_version` and execute with the active version's `instructions`, `model`, and `reasoning_effort` (recording `"default"` when effort is unset).
-- [ ] Dashboard component tests verify `ConfigurationView` renders version table, interactive Unified/Side-by-Side `<DiffView />`, and `<ConfirmDialog />` for rollback; `SettingsView` saves settings with confirmation, displays Allowed Models read-only, shows disabled state for Marcus, and switches `Light`/`Dark`/`System` appearance.
-- [ ] `playwright-cli` inspection confirms Configuration & Settings pages render cleanly in light and dark mode with zero console errors.
-- [ ] `npm run check` passes completely offline.
+- [x] Dashboard component tests verify `ConfigurationView` renders version table, interactive Unified/Side-by-Side `<DiffView />`, and `<ConfirmDialog />` for rollback; `SettingsView` saves settings with confirmation, displays Allowed Models read-only, shows disabled state for Marcus, and switches `Light`/`Dark`/`System` appearance.
+- [x] `playwright-cli` inspection confirms Configuration & Settings pages render cleanly in light and dark mode with zero console errors.
+- [x] `npm run check` passes completely offline.
 
 ---
 

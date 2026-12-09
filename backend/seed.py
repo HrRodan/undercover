@@ -2,6 +2,7 @@
 
 import json
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,14 +15,17 @@ from backend.models import (
     ClaimRecord,
     ClaimsManualRecord,
     CompanyRecord,
+    ConfigVersionRecord,
     CustomerRecord,
     EvalAnswerKeyRecord,
     EvalClaimTemplateRecord,
     HandlerRecord,
     InstructionsRecord,
     PlanRecord,
+    PlatformSettingsRecord,
     PolicyRecord,
     PolicyWordingRecord,
+    RecipeVersionRecord,
 )
 
 DATA_DIR = DEFAULT_DATA_DIR
@@ -185,9 +189,14 @@ def read_text(filename: str) -> str:
 
 
 def _seed_company_and_docs(session: Session) -> None:
-    """Seed company settings, policy wording, claims manual, and instructions."""
+    """Seed company settings, docs, v1 config/recipe, and platform settings."""
     cfg = get_backend_config()
     company_data = read_json(cfg.company_file)
+    imp_settings = read_json(cfg.improvement_settings_file)
+    initial_instructions = read_text(cfg.initial_instructions_file).strip()
+    initial_recipe = read_text(cfg.initial_recipe_file).strip()
+    now = datetime.now(UTC).isoformat()
+
     session.add(
         CompanyRecord(
             id=1,
@@ -201,6 +210,30 @@ def _seed_company_and_docs(session: Session) -> None:
             policy_wording_version=company_data["policy_wording_version"],
             claims_manual_version=company_data["claims_manual_version"],
             raw_json=json.dumps(company_data),
+        )
+    )
+    session.add(
+        PlatformSettingsRecord(
+            id=1,
+            payout_approval_limit=float(company_data["payout_approval_limit"]),
+            objective_accuracy=float(imp_settings["objective_accuracy"]),
+            objective_grade=float(imp_settings["objective_grade"]),
+            noise_accuracy=float(imp_settings["noise_accuracy"]),
+            noise_grade=float(imp_settings["noise_grade"]),
+            noise_cost_per_claim=float(imp_settings["noise_cost_per_claim"]),
+            noise_seconds_per_claim=float(imp_settings["noise_seconds_per_claim"]),
+            tolerance_accuracy=float(imp_settings["tolerance_accuracy"]),
+            tolerance_grade=float(imp_settings["tolerance_grade"]),
+            tolerance_cost_per_claim=float(imp_settings["tolerance_cost_per_claim"]),
+            tolerance_seconds_per_claim=float(
+                imp_settings["tolerance_seconds_per_claim"]
+            ),
+            round_spending_limit_usd=float(imp_settings["round_spending_limit_usd"]),
+            improver_eval_concurrency=int(imp_settings["improver_eval_concurrency"]),
+            default_auto_rounds=int(imp_settings.get("default_auto_rounds", 3)),
+            updated_by=None,
+            updated_by_name="System seed",
+            updated_at=now,
         )
     )
     session.add(
@@ -218,8 +251,48 @@ def _seed_company_and_docs(session: Session) -> None:
     session.add(
         InstructionsRecord(
             id=1,
-            instructions=DEFAULT_INSTRUCTIONS,
-            claim_instructions=CLAIM_INSTRUCTIONS,
+            instructions=initial_instructions,
+            claim_instructions=initial_instructions,
+        )
+    )
+    v1_model = cfg.model_name_override or "openai/gpt-6-luna"
+    v1_effort = "default" if cfg.model_name_override else "low"
+    session.add(
+        ConfigVersionRecord(
+            version=1,
+            parent_version=None,
+            instructions=initial_instructions,
+            model=v1_model,
+            reasoning_effort=v1_effort,
+            reason="Initial baseline Claim Agent configuration seeded from data.",
+            source="seed",
+            status="active",
+            is_current=True,
+            proposed_by="System seed",
+            approved_by=None,
+            approved_by_name="System seed",
+            round_id=None,
+            diff_added_lines=0,
+            diff_removed_lines=0,
+            created_at=now,
+            approved_at=now,
+        )
+    )
+    session.add(
+        RecipeVersionRecord(
+            version=1,
+            parent_version=None,
+            content=initial_recipe,
+            reason="Initial 5-step improvement recipe seeded from week2day5 lab.",
+            is_current=True,
+            proposed_by="System seed",
+            approved_by=None,
+            approved_by_name="System seed",
+            round_id=None,
+            diff_added_lines=0,
+            diff_removed_lines=0,
+            created_at=now,
+            approved_at=now,
         )
     )
 
@@ -449,15 +522,21 @@ def sync_docs_and_instructions(session: Session, write_lock: threading.RLock) ->
         if sync_key in _SYNCED_DOC_KEYS:
             return
         changed = False
+        active_cfg = session.scalar(
+            select(ConfigVersionRecord).where(ConfigVersionRecord.is_current.is_(True))
+        )
+        expected_instr = (
+            active_cfg.instructions if active_cfg is not None else DEFAULT_INSTRUCTIONS
+        )
         record = session.scalar(
             select(InstructionsRecord).where(InstructionsRecord.id == 1)
         )
         if record is not None and (
-            record.instructions != DEFAULT_INSTRUCTIONS
-            or record.claim_instructions != CLAIM_INSTRUCTIONS
+            record.instructions != expected_instr
+            or record.claim_instructions != expected_instr
         ):
-            record.instructions = DEFAULT_INSTRUCTIONS
-            record.claim_instructions = CLAIM_INSTRUCTIONS
+            record.instructions = expected_instr
+            record.claim_instructions = expected_instr
             changed = True
         wording = session.scalar(select(PolicyWordingRecord))
         latest_wording = read_text(cfg.policy_wording_file)

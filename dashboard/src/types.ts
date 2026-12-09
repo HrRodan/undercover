@@ -357,6 +357,9 @@ export interface AgentRunSummary {
   dataset: string | null;
   tiny_only: boolean;
   concurrency: number;
+  config_version: number;
+  improvement_round_id?: string | null;
+  is_round_eval?: boolean;
   model_name: string;
   reasoning_effort: string;
   claim_count: number;
@@ -425,3 +428,19 @@ export interface BulkResetResponse {
   claims: ClaimSummary[];
   agent_notified: boolean;
 }
+
+export type {
+  AllowedModelDetail,
+  ConfigDiffResponse,
+  ConfigRollbackDetail,
+  ConfigVersionDetail,
+  DiffLine,
+  PlatformSettingsDetail,
+  RecipeDiffResponse,
+  RecipeVersionDetail,
+  RollbackConfigResponse,
+  TextDiffDetail,
+  ThemePreference,
+  UpdateSettingsRequest,
+  VersionScoreSummary,
+} from "./improveTypes";

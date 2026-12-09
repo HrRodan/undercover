@@ -323,6 +323,7 @@ export function ScoreboardView({
                 <thead>
                   <tr>
                     <th scope="col">Evaluation</th>
+                    <th scope="col">Version</th>
                     <th scope="col">Dataset</th>
                     <th scope="col">Status</th>
                     <th scope="col" className="amount-cell">
@@ -373,6 +374,9 @@ export function ScoreboardView({
                           <div className="brand-subtitle mono-num">
                             {formatTimestamp(ev.started_at)}
                           </div>
+                        </td>
+                        <td className="mono-num">
+                          v{String(ev.config_version)}
                         </td>
                         <td>
                           {DATASET_LABELS[ev.dataset ?? "eval"] ?? ev.dataset}{" "}

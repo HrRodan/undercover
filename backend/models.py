@@ -222,6 +222,11 @@ class AgentRunRecord(Base):
     dataset: Mapped[str | None] = mapped_column(String(64), nullable=True)
     tiny_only: Mapped[bool] = mapped_column(Boolean, default=False)
     concurrency: Mapped[int] = mapped_column(Integer, default=3)
+    config_version: Mapped[int] = mapped_column(Integer, default=1, index=True)
+    improvement_round_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    is_round_eval: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     model_name: Mapped[str] = mapped_column(String(128))
     reasoning_effort: Mapped[str] = mapped_column(String(32))
     claim_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -411,3 +416,86 @@ class EvalAnswerKeyRecord(Base):
     tiny: Mapped[bool] = mapped_column(Boolean, default=False)
     difficulty: Mapped[str] = mapped_column(String(64), default="")
     reference: Mapped[str] = mapped_column(String(200), default="")
+
+
+class ConfigVersionRecord(Base):
+    """Versioned Claim Agent configuration (instructions, model, reasoning effort)."""
+
+    __tablename__ = "config_versions"
+
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parent_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    instructions: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(String(128))
+    reasoning_effort: Mapped[str] = mapped_column(String(32))
+    reason: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(String(32), default="seed")
+    status: Mapped[str] = mapped_column(String(32), default="active")
+    is_current: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    proposed_by: Mapped[str] = mapped_column(String(128))
+    approved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_by_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    round_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    diff_added_lines: Mapped[int] = mapped_column(Integer, default=0)
+    diff_removed_lines: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[str] = mapped_column(String(64))
+    approved_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class ConfigRollbackRecord(Base):
+    """Audit trail entry recorded whenever a handler rolls back active configuration."""
+
+    __tablename__ = "config_rollbacks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    from_version: Mapped[int] = mapped_column(Integer)
+    to_version: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(Text)
+    handler_id: Mapped[str] = mapped_column(String(64))
+    handler_name: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[str] = mapped_column(String(64))
+
+
+class RecipeVersionRecord(Base):
+    """Versioned recipe followed by the UnderCover Improver Agent."""
+
+    __tablename__ = "recipe_versions"
+
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parent_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    content: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    proposed_by: Mapped[str] = mapped_column(String(128))
+    approved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_by_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    round_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    diff_added_lines: Mapped[int] = mapped_column(Integer, default=0)
+    diff_removed_lines: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[str] = mapped_column(String(64))
+    approved_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class PlatformSettingsRecord(Base):
+    """Editable operational and self-improvement settings persisted in the DB."""
+
+    __tablename__ = "platform_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    payout_approval_limit: Mapped[float] = mapped_column(Float)
+    objective_accuracy: Mapped[float] = mapped_column(Float)
+    objective_grade: Mapped[float] = mapped_column(Float)
+    noise_accuracy: Mapped[float] = mapped_column(Float)
+    noise_grade: Mapped[float] = mapped_column(Float)
+    noise_cost_per_claim: Mapped[float] = mapped_column(Float)
+    noise_seconds_per_claim: Mapped[float] = mapped_column(Float)
+    tolerance_accuracy: Mapped[float] = mapped_column(Float)
+    tolerance_grade: Mapped[float] = mapped_column(Float)
+    tolerance_cost_per_claim: Mapped[float] = mapped_column(Float)
+    tolerance_seconds_per_claim: Mapped[float] = mapped_column(Float)
+    round_spending_limit_usd: Mapped[float] = mapped_column(Float)
+    improver_eval_concurrency: Mapped[int] = mapped_column(Integer)
+    default_auto_rounds: Mapped[int] = mapped_column(Integer, default=3)
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_by_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    updated_at: Mapped[str | None] = mapped_column(String(64), nullable=True)

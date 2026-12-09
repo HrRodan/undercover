@@ -1,39 +1,36 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
-  fetchCurrentHandler,
   resetAllClaims,
   resetSelectedClaims,
   resetSingleClaim,
   respondToInboxItem,
+  rollbackConfigVersion,
   startDispatch,
   startEvaluation,
   stopAllClaims,
   triggerClaimAgent,
   triggerSelectedClaims,
+  updatePlatformSettings,
 } from "./api";
 import { ClaimDetail } from "./components/ClaimDetail";
 import { ClaimsQueue } from "./components/ClaimsQueue";
+import { ConfigurationView } from "./components/ConfigurationView";
 import { DispatchPanel } from "./components/DispatchPanel";
 import { HandlerInbox } from "./components/HandlerInbox";
-import { InstructionsView } from "./components/InstructionsView";
 import { LoginView } from "./components/LoginView";
 import { OverviewMetrics } from "./components/OverviewMetrics";
 import { PayoutsView } from "./components/PayoutsView";
 import { ScoreboardView } from "./components/ScoreboardView";
+import { SettingsView } from "./components/SettingsView";
 import { type ActiveTab, Topbar } from "./components/Topbar";
-import {
-  type AuthSession,
-  getCurrentSession,
-  onAuthStateChange,
-  signInWithPassword,
-  signOut,
-} from "./supabase";
 import type {
   AgentStatusResponse,
   EvalDatasetName,
   HandlerDetail,
   InboxAction,
+  UpdateSettingsRequest,
 } from "./types";
+import { useHandlerAuth, useThemePreference } from "./useAuth";
 import { useDashboardData } from "./useDashboardData";
 
 type DashboardData = ReturnType<typeof useDashboardData>;
@@ -46,9 +43,7 @@ function countActiveWork(status: AgentStatusResponse): number {
 }
 
 function resolveErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message.trim()) {
-    return err.message;
-  }
+  if (err instanceof Error && err.message.trim()) return err.message;
   return fallback;
 }
 
@@ -165,122 +160,125 @@ function WorkspaceView({
   );
 }
 
-function useHandlerAuth() {
-  const [session, setSession] = useState<AuthSession | null>(null);
-  const [currentHandler, setCurrentHandler] = useState<HandlerDetail | null>(
-    null,
-  );
-  const [authReady, setAuthReady] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [isSigningIn, setIsSigningIn] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void getCurrentSession()
-      .then((initial) => {
-        if (active) {
-          setSession(initial);
-          setAuthReady(true);
-        }
-      })
-      .catch(() => {
-        if (active) setAuthReady(true);
-      });
-
-    const unsubscribe = onAuthStateChange((nextSession) => {
-      if (!active) return;
-      setSession(nextSession);
-      if (!nextSession) {
-        setCurrentHandler(null);
-      }
-    });
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!session) return;
-    let cancelled = false;
-    void fetchCurrentHandler()
-      .then((profile) => {
-        if (!cancelled) {
-          setCurrentHandler(profile);
-          setAuthError(null);
-        }
+function useDashboardActions(
+  data: DashboardData,
+  currentHandler: HandlerDetail | null,
+) {
+  const runDispatch = (
+    task: () => Promise<unknown>,
+    errorLabel: string,
+    focusId?: string,
+  ) => {
+    data.setIsDispatching(true);
+    data.setErrorMessage(null);
+    data.boostPolling();
+    void task()
+      .then(async () => {
+        await data.refreshLiveData(focusId, true);
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
-        setAuthError(
-          resolveErrorMessage(
-            err,
-            "Your account could not be verified as a claims handler.",
-          ),
-        );
-        void signOut().then(() => {
-          if (!cancelled) {
-            setSession(null);
-            setCurrentHandler(null);
-          }
-        });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [session]);
-
-  const handleSignIn = (email: string, password: string) => {
-    setIsSigningIn(true);
-    setAuthError(null);
-    void signInWithPassword(email, password)
-      .then((nextSession) => {
-        setSession(nextSession);
-      })
-      .catch((err: unknown) => {
-        setAuthError(
-          resolveErrorMessage(err, "Sign-in failed. Check your credentials."),
-        );
+        data.setErrorMessage(resolveErrorMessage(err, errorLabel));
       })
       .finally(() => {
-        setIsSigningIn(false);
+        data.setIsDispatching(false);
       });
   };
 
-  const handleSignOut = () => {
-    void signOut().finally(() => {
-      setSession(null);
-      setCurrentHandler(null);
-      setAuthError(null);
-    });
+  const handleRespondInbox = (
+    itemId: number,
+    action: InboxAction,
+    note: string,
+  ) => {
+    if (!currentHandler) return;
+    data.setErrorMessage(null);
+    data.boostPolling();
+    void respondToInboxItem(itemId, action, note)
+      .then(async (res) => {
+        if (data.selectedClaimId === res.claim.claim_id) {
+          data.setClaimDetail(res.claim);
+        }
+        await data.refreshLiveData(res.claim.claim_id, true);
+      })
+      .catch((err: unknown) => {
+        data.setErrorMessage(
+          resolveErrorMessage(err, "Failed to submit handler inbox response"),
+        );
+      });
   };
 
-  const activeHandler = session ? currentHandler : null;
+  const handleStartEvaluation = (
+    dataset: EvalDatasetName,
+    tinyOnly: boolean,
+    concurrency: number,
+  ) => {
+    runDispatch(async () => {
+      await startEvaluation(dataset, tinyOnly, concurrency);
+    }, "Failed to start evaluation");
+  };
+
+  const handleRollbackConfig = async (
+    version: number,
+    reason: string,
+  ): Promise<void> => {
+    data.setIsDispatching(true);
+    data.setErrorMessage(null);
+    try {
+      await rollbackConfigVersion(version, reason);
+      await data.refreshLiveData(undefined, true);
+    } catch (err: unknown) {
+      data.setErrorMessage(
+        resolveErrorMessage(err, `Failed to roll back to v${String(version)}`),
+      );
+    } finally {
+      data.setIsDispatching(false);
+    }
+  };
+
+  const handleSaveSettings = async (
+    payload: UpdateSettingsRequest,
+  ): Promise<void> => {
+    data.setIsDispatching(true);
+    data.setErrorMessage(null);
+    try {
+      const updated = await updatePlatformSettings(payload);
+      data.setPlatformSettings(updated);
+      await data.refreshLiveData(undefined, true);
+    } catch (err: unknown) {
+      data.setErrorMessage(
+        resolveErrorMessage(err, "Failed to update platform settings"),
+      );
+    } finally {
+      data.setIsDispatching(false);
+    }
+  };
 
   return {
-    session,
-    currentHandler: activeHandler,
-    authReady,
-    authError,
-    isSigningIn,
-    handleSignIn,
-    handleSignOut,
+    runDispatch,
+    handleRespondInbox,
+    handleStartEvaluation,
+    handleRollbackConfig,
+    handleSaveSettings,
   };
 }
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("workspace");
-  const [theme, setTheme] = useState<"light" | "dark">("light");
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const { themePref, setThemePref, effectiveTheme } = useThemePreference();
   const auth = useHandlerAuth();
   const isSignedIn = Boolean(auth.session && auth.currentHandler);
   const data = useDashboardData(isSignedIn);
+  const actions = useDashboardActions(data, auth.currentHandler);
+
+  const activeConfig = useMemo(() => {
+    const found = data.configVersions.find((v) => v.is_current);
+    return found ?? data.configVersions.at(0) ?? null;
+  }, [data.configVersions]);
 
   const claimsById = useMemo(
     () => Object.fromEntries(data.claims.map((c) => [c.claim_id, c])),
     [data.claims],
   );
-
   const pendingInboxCount = useMemo(
     () => data.inboxItems.filter((i) => i.status === "pending").length,
     [data.inboxItems],
@@ -307,76 +305,23 @@ export function App() {
     );
   }
 
-  const runDispatch = (
-    task: () => Promise<unknown>,
-    errorLabel: string,
-    focusId?: string,
-  ) => {
-    data.setIsDispatching(true);
-    data.setErrorMessage(null);
-    data.boostPolling();
-    void task()
-      .then(async () => {
-        await data.refreshLiveData(focusId, true);
-      })
-      .catch((err: unknown) => {
-        data.setErrorMessage(resolveErrorMessage(err, errorLabel));
-      })
-      .finally(() => {
-        data.setIsDispatching(false);
-      });
-  };
-
-  const handleRespondInbox = (
-    itemId: number,
-    action: InboxAction,
-    note: string,
-  ) => {
-    if (!auth.currentHandler) return;
-    data.setErrorMessage(null);
-    data.boostPolling();
-    void respondToInboxItem(itemId, action, note)
-      .then(async (res) => {
-        if (data.selectedClaimId === res.claim.claim_id) {
-          data.setClaimDetail(res.claim);
-        }
-        await data.refreshLiveData(res.claim.claim_id, true);
-      })
-      .catch((err: unknown) => {
-        data.setErrorMessage(
-          resolveErrorMessage(err, "Failed to submit handler inbox response"),
-        );
-      });
-  };
-
   const inspectClaim = (claimId: string) => {
     data.selectClaim(claimId);
     setActiveTab("workspace");
-  };
-
-  const handleStartEvaluation = (
-    dataset: EvalDatasetName,
-    tinyOnly: boolean,
-    concurrency: number,
-  ) => {
-    runDispatch(async () => {
-      await startEvaluation(dataset, tinyOnly, concurrency);
-    }, "Failed to start evaluation");
   };
 
   return (
     <div className="app-shell">
       <Topbar
         activeTab={activeTab}
-        theme={theme}
+        effectiveTheme={effectiveTheme}
         pendingInboxCount={pendingInboxCount}
         currentHandler={auth.currentHandler}
+        activeConfig={activeConfig}
         onSelectTab={setActiveTab}
         onSignOut={auth.handleSignOut}
         onToggleTheme={() => {
-          const nextTheme = theme === "light" ? "dark" : "light";
-          setTheme(nextTheme);
-          document.documentElement.dataset.theme = nextTheme;
+          setThemePref(effectiveTheme === "light" ? "dark" : "light");
         }}
       />
 
@@ -393,8 +338,8 @@ export function App() {
             checkedIds={checkedIds}
             activeHandler={auth.currentHandler}
             onSetCheckedIds={setCheckedIds}
-            onRunDispatch={runDispatch}
-            onRespondInbox={handleRespondInbox}
+            onRunDispatch={actions.runDispatch}
+            onRespondInbox={actions.handleRespondInbox}
             onInspectClaim={inspectClaim}
             onOpenPayouts={() => {
               setActiveTab("payouts");
@@ -410,7 +355,7 @@ export function App() {
             items={data.inboxItems}
             claimsById={claimsById}
             activeHandler={auth.currentHandler}
-            onRespond={handleRespondInbox}
+            onRespond={actions.handleRespondInbox}
             onInspectClaim={inspectClaim}
           />
         ) : null}
@@ -427,16 +372,32 @@ export function App() {
             onSelectEvaluation={(runId) => {
               void data.selectEvaluation(runId);
             }}
-            onStartEvaluation={handleStartEvaluation}
+            onStartEvaluation={actions.handleStartEvaluation}
             onInspectEvalClaim={inspectClaim}
           />
         ) : null}
 
-        {activeTab === "instructions" ? (
-          <InstructionsView
-            instructions={data.instructions}
+        {activeTab === "configuration" ? (
+          <ConfigurationView
+            versions={data.configVersions}
+            rollbacks={data.configRollbacks}
+            currentHandler={auth.currentHandler}
             policyWording={data.wording}
             claimsManual={data.manual}
+            isBusy={data.isDispatching}
+            onRollback={actions.handleRollbackConfig}
+          />
+        ) : null}
+
+        {activeTab === "settings" ? (
+          <SettingsView
+            settings={data.platformSettings}
+            allowedModels={data.allowedModels}
+            currentHandler={auth.currentHandler}
+            themePreference={themePref}
+            isBusy={data.isDispatching}
+            onSaveSettings={actions.handleSaveSettings}
+            onChangeTheme={setThemePref}
           />
         ) : null}
       </main>

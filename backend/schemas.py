@@ -589,6 +589,7 @@ class CreateRunRequest(BaseModel):
     dataset: str | None
     tiny_only: bool
     concurrency: int
+    config_version: int = 1
     model_name: str
     reasoning_effort: str
     claim_ids: list[str]
@@ -663,6 +664,9 @@ class AgentRunSummary(BaseModel):
     dataset: str | None
     tiny_only: bool
     concurrency: int
+    config_version: int
+    improvement_round_id: str | None
+    is_round_eval: bool
     model_name: str
     reasoning_effort: str
     claim_count: int
@@ -730,6 +734,9 @@ class PrepareEvaluationRequest(BaseModel):
     dataset: EvalDatasetName
     tiny_only: bool
     concurrency: int = Field(ge=1, le=25)
+    config_version: int = 1
+    improvement_round_id: str | None = None
+    is_round_eval: bool = False
     model_name: str
     reasoning_effort: str
 
@@ -833,3 +840,182 @@ class ClaimContextResponse(BaseModel):
     policy: PolicyDetail
     customer: CustomerDetail
     prechecks: ClaimPrechecks
+
+
+class AllowedModelDetail(BaseModel):
+    """Model allowed for the Claim Agent with reasoning efforts and token pricing."""
+
+    model: str
+    reasoning_efforts: list[str]
+    input_price_per_million: float
+    output_price_per_million: float
+
+
+class PlatformSettingsDetail(BaseModel):
+    """Operational approval limit and self-improvement governance settings."""
+
+    payout_approval_limit: float
+    objective_accuracy: float
+    objective_grade: float
+    noise_accuracy: float
+    noise_grade: float
+    noise_cost_per_claim: float
+    noise_seconds_per_claim: float
+    tolerance_accuracy: float
+    tolerance_grade: float
+    tolerance_cost_per_claim: float
+    tolerance_seconds_per_claim: float
+    round_spending_limit_usd: float
+    improver_eval_concurrency: int
+    default_auto_rounds: int
+    updated_by: str | None
+    updated_by_name: str | None
+    updated_at: str | None
+
+
+class UpdateSettingsRequest(BaseModel):
+    """Request body for updating editable platform and improvement settings."""
+
+    payout_approval_limit: float = Field(gt=0)
+    objective_accuracy: float = Field(ge=0.0, le=1.0)
+    objective_grade: float = Field(ge=0.0, le=3.0)
+    noise_accuracy: float = Field(ge=0.0, le=1.0)
+    noise_grade: float = Field(ge=0.0, le=3.0)
+    noise_cost_per_claim: float = Field(ge=0.0, le=10.0)
+    noise_seconds_per_claim: float = Field(ge=0.0, le=10.0)
+    tolerance_accuracy: float = Field(ge=0.0, le=1.0)
+    tolerance_grade: float = Field(ge=0.0, le=3.0)
+    tolerance_cost_per_claim: float = Field(ge=0.0, le=10.0)
+    tolerance_seconds_per_claim: float = Field(ge=0.0, le=10.0)
+    round_spending_limit_usd: float = Field(gt=0.0)
+    improver_eval_concurrency: int = Field(ge=1, le=25)
+    default_auto_rounds: int = Field(ge=1, le=10)
+
+
+class DiffLine(BaseModel):
+    """Single line inside a structured unified/side-by-side text diff."""
+
+    line_type: Literal["context", "add", "remove"]
+    old_line: int | None
+    new_line: int | None
+    text: str
+
+
+class TextDiffDetail(BaseModel):
+    """Structured line-by-line diff with summary counts and unified diff text."""
+
+    added_lines: int
+    removed_lines: int
+    lines: list[DiffLine]
+    unified_diff: str
+
+
+class VersionScoreSummary(BaseModel):
+    """Aggregated whole-set round evaluation scores for one configuration version."""
+
+    runs_counted: int
+    decision_accuracy: float | None
+    accuracy: float | None
+    grade: float | None
+    cost_of_mistakes: float | None
+    straight_through_rate: float | None
+    cost_per_claim: float | None
+    seconds_per_claim: float | None
+
+
+class ConfigVersionDetail(BaseModel):
+    """Versioned Claim Agent configuration with lineage, provenance, and scores."""
+
+    version: int
+    parent_version: int | None
+    instructions: str
+    model: str
+    reasoning_effort: str
+    reason: str
+    source: str
+    status: str
+    is_current: bool
+    proposed_by: str
+    approved_by: str | None
+    approved_by_name: str | None
+    round_id: str | None
+    diff_added_lines: int
+    diff_removed_lines: int
+    created_at: str
+    approved_at: str | None
+    held_out_scores: VersionScoreSummary | None
+    eval_scores: VersionScoreSummary | None
+
+
+class ConfigDiffResponse(BaseModel):
+    """Comparison between two Claim Agent configuration versions."""
+
+    from_version: int
+    to_version: int
+    from_model: str
+    to_model: str
+    from_reasoning_effort: str
+    to_reasoning_effort: str
+    model_changed: bool
+    reasoning_effort_changed: bool
+    diff: TextDiffDetail
+
+
+class ConfigRollbackDetail(BaseModel):
+    """Audit record for a manual configuration version rollback."""
+
+    id: int
+    from_version: int
+    to_version: int
+    reason: str
+    handler_id: str
+    handler_name: str
+    created_at: str
+
+
+class RollbackConfigRequest(BaseModel):
+    """Request body for rolling back the active Claim Agent configuration."""
+
+    reason: str
+
+
+class RollbackConfigResponse(BaseModel):
+    """Result of rolling back to an earlier Claim Agent configuration version."""
+
+    active_version: ConfigVersionDetail
+    rollback: ConfigRollbackDetail
+
+
+class AgentRuntimeConfig(BaseModel):
+    """Score-free configuration fetched by the Claim Agent (zero eval leakage)."""
+
+    version: int
+    instructions: str
+    model: str
+    reasoning_effort: str
+
+
+class RecipeVersionDetail(BaseModel):
+    """Versioned recipe followed by the Improver Agent."""
+
+    version: int
+    parent_version: int | None
+    content: str
+    reason: str
+    is_current: bool
+    proposed_by: str
+    approved_by: str | None
+    approved_by_name: str | None
+    round_id: str | None
+    diff_added_lines: int
+    diff_removed_lines: int
+    created_at: str
+    approved_at: str | None
+
+
+class RecipeDiffResponse(BaseModel):
+    """Comparison between two Improver recipe versions."""
+
+    from_version: int
+    to_version: int
+    diff: TextDiffDetail

@@ -43,7 +43,9 @@ class RunTelemetryContext:
     attempt_number: int = 1
     phase: str = "run"
     model_name: str = ""
-    reasoning_effort: str = "none"
+    reasoning_effort: str = "default"
+    config_version: int = 1
+    instructions_override: str | None = None
     is_eval: bool = False
     model_calls_count: int = 0
     tool_calls_count: int = 0
@@ -56,7 +58,7 @@ def _default_telemetry_context() -> RunTelemetryContext:
     cfg = get_agent_config()
     return RunTelemetryContext(
         model_name=cfg.claim_model_name,
-        reasoning_effort=cfg.claim_reasoning_effort or "none",
+        reasoning_effort=cfg.claim_reasoning_effort or "default",
     )
 
 
@@ -134,15 +136,18 @@ class ClaimState(TypedDict):
     tool_names: NotRequired[Annotated[list[str], operator.add]]
 
 
-def fetch_claim_system_prompt() -> str:
+def fetch_claim_system_prompt(instructions_override: str | None = None) -> str:
     """Build the static, prompt-cached system prompt with wording and manual."""
     with get_backend_client() as client:
-        instr_res = client.get("/api/instructions")
-        instr_res.raise_for_status()
-        instr_payload = instr_res.json()
-        base_instr = str(
-            instr_payload.get("claim_instructions") or instr_payload["instructions"]
-        )
+        if instructions_override is not None:
+            base_instr = instructions_override
+        else:
+            instr_res = client.get("/api/instructions")
+            instr_res.raise_for_status()
+            instr_payload = instr_res.json()
+            base_instr = str(
+                instr_payload.get("claim_instructions") or instr_payload["instructions"]
+            )
         wording_res = client.get("/api/policy-wording")
         wording_res.raise_for_status()
         manual_res = client.get("/api/claims-manual")
@@ -611,6 +616,28 @@ class _ModelNodes:
         return "tools"
 
 
+def _make_load_context_node(instructions_override: str | None) -> Any:
+    """Build a load_context node bound to optional versioned instructions."""
+
+    def _node(state: ClaimState) -> dict[str, Any]:
+        check_cancelled()
+        if state.get("messages") and state.get("system_prompt"):
+            return {}
+        claim_id = state["claim_id"]
+        system_prompt = fetch_claim_system_prompt(instructions_override)
+        user_prompt, claim_items = _build_initial_context(claim_id)
+        check_cancelled()
+        return {
+            "system_prompt": system_prompt,
+            "claim_items": claim_items,
+            "messages": [HumanMessage(content=user_prompt)],
+            "model_calls": 0,
+            "tool_names": [],
+        }
+
+    return _node
+
+
 def build_claim_graph(
     llm: BaseChatModel,
     checkpointer: BaseCheckpointSaver[Any],
@@ -624,7 +651,9 @@ def build_claim_graph(
         telemetry_ctx=active_ctx,
     )
     builder = StateGraph(ClaimState)
-    builder.add_node("load_context", load_context_node)
+    builder.add_node(
+        "load_context", _make_load_context_node(active_ctx.instructions_override)
+    )
     builder.add_node("agent", model_nodes.agent)
     builder.add_node("tools", tools_node)
     builder.add_node("queue_question", queue_question_node)
