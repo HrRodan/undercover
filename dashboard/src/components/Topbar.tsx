@@ -7,10 +7,9 @@ export interface TopbarProps {
   activeTab: ActiveTab;
   theme: "light" | "dark";
   pendingInboxCount: number;
-  handlers: HandlerDetail[];
-  activeHandlerId: string;
+  currentHandler: HandlerDetail | null;
   onSelectTab: (tab: ActiveTab) => void;
-  onSelectHandler: (handlerId: string) => void;
+  onSignOut: () => void;
   onToggleTheme: () => void;
 }
 
@@ -18,10 +17,9 @@ export function Topbar({
   activeTab,
   theme,
   pendingInboxCount,
-  handlers,
-  activeHandlerId,
+  currentHandler,
   onSelectTab,
-  onSelectHandler,
+  onSignOut,
   onToggleTheme,
 }: Readonly<TopbarProps>) {
   return (
@@ -35,6 +33,7 @@ export function Topbar({
         <button
           type="button"
           className={`nav-tab ${activeTab === "workspace" ? "active" : ""}`}
+          aria-current={activeTab === "workspace" ? "page" : undefined}
           onClick={() => {
             onSelectTab("workspace");
           }}
@@ -44,6 +43,7 @@ export function Topbar({
         <button
           type="button"
           className={`nav-tab ${activeTab === "inbox" ? "active" : ""}`}
+          aria-current={activeTab === "inbox" ? "page" : undefined}
           onClick={() => {
             onSelectTab("inbox");
           }}
@@ -58,6 +58,7 @@ export function Topbar({
         <button
           type="button"
           className={`nav-tab ${activeTab === "payouts" ? "active" : ""}`}
+          aria-current={activeTab === "payouts" ? "page" : undefined}
           onClick={() => {
             onSelectTab("payouts");
           }}
@@ -67,6 +68,7 @@ export function Topbar({
         <button
           type="button"
           className={`nav-tab ${activeTab === "scoreboard" ? "active" : ""}`}
+          aria-current={activeTab === "scoreboard" ? "page" : undefined}
           onClick={() => {
             onSelectTab("scoreboard");
           }}
@@ -76,6 +78,7 @@ export function Topbar({
         <button
           type="button"
           className={`nav-tab ${activeTab === "instructions" ? "active" : ""}`}
+          aria-current={activeTab === "instructions" ? "page" : undefined}
           onClick={() => {
             onSelectTab("instructions");
           }}
@@ -85,27 +88,19 @@ export function Topbar({
       </nav>
 
       <div className="topbar-controls">
-        <label htmlFor="active-handler-select" className="brand-subtitle">
-          Acting as:
-        </label>
-        <select
-          id="active-handler-select"
-          aria-label="Active handler"
-          className="handler-select"
-          value={activeHandlerId}
-          onChange={(e) => {
-            onSelectHandler(e.target.value);
-          }}
-        >
-          {handlers.map((h) => (
-            <option key={h.handler_id} value={h.handler_id}>
-              {h.name} ({h.handler_id})
-            </option>
-          ))}
-        </select>
+        {currentHandler ? (
+          <div className="handler-identity" aria-label="Signed-in handler">
+            <span className="handler-identity-name">{currentHandler.name}</span>
+            <span className="brand-subtitle">{currentHandler.role}</span>
+          </div>
+        ) : null}
 
         <button type="button" className="btn-secondary" onClick={onToggleTheme}>
           {theme === "light" ? "Dark mode" : "Light mode"}
+        </button>
+
+        <button type="button" className="btn-secondary" onClick={onSignOut}>
+          Sign out
         </button>
       </div>
     </header>

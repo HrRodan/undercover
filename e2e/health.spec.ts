@@ -1,6 +1,14 @@
 import { expect, test } from "@playwright/test";
+import {
+  DANA_EMAIL,
+  getAuthHeaders,
+  LUKAS_EMAIL,
+  MARCUS_EMAIL,
+  signInAs,
+  signOutAndSignInAs,
+} from "./authHelper";
 
-const STUB_AGENT_URL = "http://127.0.0.1:8003";
+const STUB_AGENT_URL = "http://127.0.0.1:18003";
 
 interface StubCall {
   method: string;
@@ -12,9 +20,10 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
   page,
   request,
 }) => {
+  const headers = await getAuthHeaders(request, DANA_EMAIL);
   await request.post(`${STUB_AGENT_URL}/_clear`);
-  await request.post("/api/claims/reset");
-  await page.goto("/");
+  await request.post("/api/claims/reset", { headers });
+  await signInAs(page, DANA_EMAIL);
 
   await expect(
     page.getByRole("heading", { name: "UnderCover", exact: true }),
@@ -106,12 +115,21 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
     },
   });
 
-  await page.reload();
+  // Sign in as Marcus Oyelaran -> verify Approve & Pay is blocked (disabled + notice)
+  await signOutAndSignInAs(page, MARCUS_EMAIL);
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("button", { name: /Handler Inbox/ })
+    .click();
+  await expect(
+    page.getByText(/cannot sign off payouts over the approval limit/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Approve & Pay" }),
+  ).toBeDisabled();
 
-  // Switch active handler to HND-04 (Lukas Weber)
-  await page.getByLabel("Active handler").selectOption("HND-04");
-
-  // Open Handler Inbox tab
+  // Sign in as Lukas Weber (HND-04) -> approve CLM-1003 and answer CLM-1005
+  await signOutAndSignInAs(page, LUKAS_EMAIL);
   await page
     .getByRole("navigation", { name: "Main navigation" })
     .getByRole("button", { name: /Handler Inbox/ })

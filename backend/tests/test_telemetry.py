@@ -14,6 +14,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from agent import main as agent_main
 from backend import agent_client
 from backend.main import app
+from backend.tests.auth_helpers import DANA_EMAIL, auth_headers, install_fake_jwks
 
 
 class TelemetryStubModel(GenericFakeChatModel):
@@ -28,6 +29,7 @@ class TelemetryStubModel(GenericFakeChatModel):
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Create an isolated SQLite backend TestClient wired into agent.main."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "telemetry_test.db"))
+    install_fake_jwks(monkeypatch)
     monkeypatch.setattr(agent_main, "backend", lambda: TestClient(app))
     monkeypatch.setattr(
         agent_client, "notify_resume_claim", lambda _cid, _payload: True
@@ -201,7 +203,7 @@ def test_record_model_calls_work_segments_and_global_summary(
     assert tiers["hard"]["tracked_claims"] == 1
 
     # Resetting CLM-1001 clears all its tracking fields and model calls
-    client.post("/api/claims/CLM-1001/reset")
+    client.post("/api/claims/CLM-1001/reset", headers=auth_headers(DANA_EMAIL))
     after_reset = client.get("/api/claims/CLM-1001").json()
     assert after_reset["tracking"]["model_calls_count"] == 0
     assert after_reset["tracking"]["total_cost_usd"] == 0.0
@@ -255,7 +257,8 @@ def test_agent_records_cost_tokens_and_excludes_sign_off_wait(
     item_id = client.get("/api/claims/CLM-1003").json()["pending_inbox_item"]["id"]
     client.post(
         f"/api/inbox/{item_id}/respond",
-        json={"action": "approve", "handler_id": "HND-01", "note": "Verified."},
+        json={"action": "approve", "note": "Verified."},
+        headers=auth_headers(DANA_EMAIL),
     )
     resumed = agent_main.resume_claim(
         "CLM-1003",

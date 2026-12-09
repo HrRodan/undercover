@@ -834,15 +834,14 @@ def _validate_handler_and_action(
     session: Session,
     item: HandlerInboxItemRecord,
     payload: InboxRespondRequest,
+    handler_id: str,
 ) -> HandlerRecord:
     """Validate handler existence, authorization, and kind/action compatibility."""
     handler = session.scalar(
-        select(HandlerRecord).where(HandlerRecord.handler_id == payload.handler_id)
+        select(HandlerRecord).where(HandlerRecord.handler_id == handler_id)
     )
     if handler is None:
-        raise HTTPException(
-            status_code=404, detail=f"Handler {payload.handler_id} not found"
-        )
+        raise HTTPException(status_code=404, detail=f"Handler {handler_id} not found")
     if item.status != "pending":
         raise HTTPException(
             status_code=409,
@@ -863,7 +862,7 @@ def _validate_handler_and_action(
     if payload.action == "approve" and not handler.can_approve_over_limit:
         raise HTTPException(
             status_code=403,
-            detail=f"Handler {handler.handler_id} cannot approve over-limit payouts.",
+            detail=(f"{handler.name} cannot approve payouts over the approval limit."),
         )
     return handler
 
@@ -931,7 +930,10 @@ def _apply_inbox_resolution(
 
 
 def respond_to_inbox_item(
-    session: Session, item_id: int, payload: InboxRespondRequest
+    session: Session,
+    item_id: int,
+    payload: InboxRespondRequest,
+    handler_id: str,
 ) -> tuple[ClaimDetail, HandlerInboxItemDetail, dict[str, Any]]:
     """Persist a handler's inbox decision/answer and return the resume payload."""
     with _WRITE_LOCK:
@@ -942,7 +944,7 @@ def respond_to_inbox_item(
             raise HTTPException(
                 status_code=404, detail=f"Inbox item {item_id} not found"
             )
-        handler = _validate_handler_and_action(session, item, payload)
+        handler = _validate_handler_and_action(session, item, payload, handler_id)
         claim = get_claim_or_404(session, item.claim_id)
         now = _utc_now()
         note_text = payload.note.strip()
@@ -995,9 +997,16 @@ def sign_off_claim_payout(
         handler = session.scalar(
             select(HandlerRecord).where(HandlerRecord.handler_id == handler_id)
         )
-        if handler is None or not handler.can_approve_over_limit:
+        if handler is None:
             raise HTTPException(
-                status_code=404, detail=f"Authorized handler {handler_id} not found"
+                status_code=404, detail=f"Handler {handler_id} not found"
+            )
+        if not handler.can_approve_over_limit:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"{handler.name} cannot sign off payouts over the approval limit."
+                ),
             )
         if claim.status != "waiting_for_sign_off" or claim.decision != "approve":
             raise HTTPException(
@@ -1030,7 +1039,8 @@ def sign_off_claim_payout(
     detail, _item, resume_payload = respond_to_inbox_item(
         session,
         item_id,
-        InboxRespondRequest(action="approve", handler_id=handler_id, note=note),
+        InboxRespondRequest(action="approve", note=note),
+        handler_id,
     )
     return detail, resume_payload
 

@@ -31,14 +31,21 @@ export const MOCK_HANDLERS: HandlerDetail[] = [
     handler_id: "HND-01",
     name: "Dana Whitfield",
     role: "Senior Claims Handler",
-    email: "dana@undercover.example",
+    email: "dana.whitfield@undercover.example",
     can_approve_over_limit: true,
+  },
+  {
+    handler_id: "HND-02",
+    name: "Marcus Oyelaran",
+    role: "Claims Handler",
+    email: "marcus.oyelaran@undercover.example",
+    can_approve_over_limit: false,
   },
   {
     handler_id: "HND-04",
     name: "Lukas Weber",
     role: "Senior Claims Handler",
-    email: "lukas@undercover.example",
+    email: "lukas.weber@undercover.example",
     can_approve_over_limit: true,
   },
 ];

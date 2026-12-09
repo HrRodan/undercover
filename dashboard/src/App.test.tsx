@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { type AuthSession, setAuthProviderForTests } from "./supabase";
 import {
   makeDetail,
   MOCK_AGENT_STATUS,
@@ -54,12 +55,41 @@ const STATIC_GET_MAP: Record<string, unknown> = {
   "/api/claims-manual": { version: "2026.2", content: "# Claims Manual" },
 };
 
-function createFetchMock() {
+function installMockAuth(initialSession: AuthSession | null) {
+  let current = initialSession;
+  let listener: ((session: AuthSession | null) => void) | null = null;
+  setAuthProviderForTests({
+    getSession: () => Promise.resolve(current),
+    signInWithPassword: (email, password) => {
+      if (password !== "secret") {
+        return Promise.reject(new Error("Invalid email address or password."));
+      }
+      current = { accessToken: `tok-${email}`, email };
+      listener?.(current);
+      return Promise.resolve(current);
+    },
+    signOut: () => {
+      current = null;
+      listener?.(null);
+      return Promise.resolve();
+    },
+    onAuthStateChange: (cb) => {
+      listener = cb;
+      return () => {
+        listener = null;
+      };
+    },
+  });
+}
+
+function createFetchMock(activeHandler = MOCK_HANDLERS[0]) {
+  let currentHandler = activeHandler;
   let claimsState = [...MOCK_CLAIMS];
   let inboxState = [MOCK_INBOX_APPROVAL, MOCK_INBOX_QUESTION];
   const calls: { url: string; method: string; body?: string }[] = [];
 
   const handleGet = (url: string): Response => {
+    if (url === "/api/auth/me") return jsonResponse(currentHandler);
     if (url === "/api/claims") return jsonResponse(claimsState);
     if (url === "/api/inbox") return jsonResponse(inboxState);
     if (url in STATIC_GET_MAP) return jsonResponse(STATIC_GET_MAP[url]);
@@ -88,7 +118,6 @@ function createFetchMock() {
     const id = Number(url.split("/")[3]);
     const parsed = JSON.parse(body ?? "{}") as {
       action: string;
-      handler_id: string;
       note: string;
     };
     const target = inboxState.find((i) => i.id === id) ?? inboxState[0];
@@ -96,15 +125,19 @@ function createFetchMock() {
       ...target,
       status: "resolved",
       resolution_action: parsed.action,
-      handler_id: parsed.handler_id,
-      handler_name: "Lukas Weber",
+      handler_id: currentHandler.handler_id,
+      handler_name: currentHandler.name,
       handler_note: parsed.note,
       resolved_at: "2026-12-03T20:10:00Z",
     };
     inboxState = inboxState.map((i) => (i.id === id ? updatedItem : i));
     claimsState = claimsState.map((c) =>
       c.claim_id === target.claim_id
-        ? { ...c, status: "in_progress", signed_off_by: parsed.handler_id }
+        ? {
+            ...c,
+            status: "in_progress",
+            signed_off_by: currentHandler.handler_id,
+          }
         : c,
     );
     const updatedSummary =
@@ -183,17 +216,91 @@ function createFetchMock() {
     );
   };
 
-  return { mockFn, calls, setClaimSummary };
+  const setActiveHandler = (handler: (typeof MOCK_HANDLERS)[number]): void => {
+    currentHandler = handler;
+  };
+
+  return { mockFn, calls, setClaimSummary, setActiveHandler };
 }
+
+describe("UnderCover Handler Sign-In", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    setAuthProviderForTests(null);
+    window.localStorage.clear();
+  });
+
+  it("gates dashboard behind handler sign-in, signs out, and blocks Marcus on over-limit payouts", async () => {
+    installMockAuth(null);
+    const { mockFn, setActiveHandler } = createFetchMock(MOCK_HANDLERS[1]);
+    vi.stubGlobal("fetch", mockFn);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Handler Sign In")).toBeTruthy();
+    });
+
+    // Wrong password displays error banner
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "marcus.oyelaran@undercover.example" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "wrong" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Invalid email");
+    });
+
+    // Correct password signs in as Marcus Oyelaran
+    setActiveHandler(MOCK_HANDLERS[1]);
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "secret" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Marcus Oyelaran")).toBeTruthy();
+    });
+
+    // Open Handler Inbox -> Marcus sees permission notice and Approve & Pay is disabled
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /Handler Inbox/ })[0],
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByText(/cannot sign off payouts over the approval limit/),
+      ).toBeTruthy();
+    });
+    expect(
+      screen
+        .getByRole("button", { name: "Approve & Pay" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    // Sign out returns to LoginView
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Handler Sign In")).toBeTruthy();
+    });
+  });
+});
 
 describe("UnderCover Durable Dashboard", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    setAuthProviderForTests(null);
     window.localStorage.clear();
   });
 
   it("renders executive overview, multi-select batch controls, and claim reset", async () => {
+    installMockAuth({
+      accessToken: "tok-dana",
+      email: "dana.whitfield@undercover.example",
+    });
     const { mockFn, calls } = createFetchMock();
     vi.stubGlobal("fetch", mockFn);
 
@@ -236,19 +343,18 @@ describe("UnderCover Durable Dashboard", () => {
     });
   });
 
-  it("supports Handler Switcher, Handler Inbox approve/question, Payouts Ledger, and Instructions", async () => {
-    const { mockFn, calls } = createFetchMock();
+  it("supports signed-in handler identity, Handler Inbox approve/question, Payouts Ledger, and Instructions", async () => {
+    installMockAuth({
+      accessToken: "tok-lukas",
+      email: "lukas.weber@undercover.example",
+    });
+    const { mockFn, calls } = createFetchMock(MOCK_HANDLERS[2]);
     vi.stubGlobal("fetch", mockFn);
 
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByLabelText("Active handler")).toBeTruthy();
-    });
-
-    // Switch active handler to HND-04 (Lukas Weber)
-    fireEvent.change(screen.getByLabelText("Active handler"), {
-      target: { value: "HND-04" },
+      expect(screen.getByText("Lukas Weber")).toBeTruthy();
     });
 
     // Open Handler Inbox tab
@@ -272,7 +378,6 @@ describe("UnderCover Durable Dashboard", () => {
     await waitFor(() => {
       const respondCall = calls.find((c) => c.url === "/api/inbox/1/respond");
       expect(respondCall).toBeTruthy();
-      expect(respondCall?.body).toContain("HND-04");
       expect(respondCall?.body).toContain("Hospital invoice confirmed.");
     });
 
@@ -308,6 +413,10 @@ describe("UnderCover Durable Dashboard", () => {
   });
 
   it("supports inline inbox actions on ClaimDetail, search, and bulk reset", async () => {
+    installMockAuth({
+      accessToken: "tok-dana",
+      email: "dana.whitfield@undercover.example",
+    });
     const { mockFn, calls } = createFetchMock();
     vi.stubGlobal("fetch", mockFn);
 
@@ -346,6 +455,10 @@ describe("UnderCover Durable Dashboard", () => {
   });
 
   it("polls and refreshes ClaimDetail live while claims are in progress without losing selection", async () => {
+    installMockAuth({
+      accessToken: "tok-dana",
+      email: "dana.whitfield@undercover.example",
+    });
     const { mockFn, calls, setClaimSummary } = createFetchMock();
     setClaimSummary("CLM-1003", { status: "in_progress", decision: null });
     vi.stubGlobal("fetch", mockFn);
@@ -369,9 +482,6 @@ describe("UnderCover Durable Dashboard", () => {
     fireEvent.click(inProgressBtn);
     await waitFor(() => {
       expect(screen.getByText(/Fractured wrist in hospital/)).toBeTruthy();
-    });
-    fireEvent.change(screen.getByLabelText("Active handler"), {
-      target: { value: "HND-04" },
     });
 
     // Clicking Stop All dispatches POST /api/claims/stop-all

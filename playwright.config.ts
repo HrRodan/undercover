@@ -6,39 +6,56 @@ const BASE_ENV: Record<string, string> = Object.fromEntries(
   ),
 );
 
+const STUB_AUTH_URL = "http://127.0.0.1:18004";
+const STUB_AGENT_URL = "http://127.0.0.1:18003";
+const E2E_BACKEND_URL = "http://127.0.0.1:18000";
+const STUB_AUTH_KEY = "sb_publishable_e2e_stub_key";
+
 export default defineConfig({
   testDir: "e2e",
   outputDir: "e2e/test-results",
   workers: 1,
   reporter: "list",
   use: {
-    baseURL: "http://localhost:5173",
+    baseURL: "http://localhost:15173",
     launchOptions: {
       executablePath: "/usr/bin/chromium",
     },
   },
   webServer: [
     {
-      command: "uv run -m uvicorn e2e.stub_agent_service:app --port 8003",
-      url: "http://127.0.0.1:8003/health",
+      command: "uv run -m uvicorn e2e.stub_auth_service:app --port 18004",
+      url: `${STUB_AUTH_URL}/health`,
       reuseExistingServer: false,
     },
     {
-      command: "uv run -m uvicorn backend.main:app --port 8000",
-      url: "http://127.0.0.1:8000/api/health",
+      command: "uv run -m uvicorn e2e.stub_agent_service:app --port 18003",
+      url: `${STUB_AGENT_URL}/health`,
+      reuseExistingServer: false,
+    },
+    {
+      command: "uv run -m uvicorn backend.main:app --port 18000",
+      url: `${E2E_BACKEND_URL}/api/health`,
       reuseExistingServer: false,
       env: {
         ...BASE_ENV,
-        UNDERCOVER_AGENT: "http://127.0.0.1:8003",
+        UNDERCOVER_AGENT: STUB_AGENT_URL,
+        VITE_SUPABASE_URL: STUB_AUTH_URL,
         DATABASE_URL: "",
         LANGFUSE_TRACING_ENABLED: "false",
         UNDERCOVER_DB_PATH: "e2e/test-results/e2e_undercover.db",
       },
     },
     {
-      command: "npx vite dashboard --port 5173 --strictPort",
-      url: "http://localhost:5173",
+      command: "npx vite dashboard --port 15173 --strictPort",
+      url: "http://localhost:15173",
       reuseExistingServer: false,
+      env: {
+        ...BASE_ENV,
+        VITE_BACKEND_URL: E2E_BACKEND_URL,
+        VITE_SUPABASE_URL: STUB_AUTH_URL,
+        VITE_SUPABASE_PUBLISHABLE_KEY: STUB_AUTH_KEY,
+      },
     },
   ],
 });

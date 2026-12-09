@@ -18,6 +18,7 @@ from agent import service as agent_service
 from backend import agent_client, db
 from backend.main import app as backend_app
 from backend.models import EvalAnswerKeyRecord, EvalClaimTemplateRecord
+from backend.tests.auth_helpers import DANA_EMAIL, auth_headers, install_fake_jwks
 
 
 class EvalStubModel(GenericFakeChatModel):
@@ -82,6 +83,7 @@ class EvalStubModel(GenericFakeChatModel):
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Create isolated SQLite DB wired into agent.main.backend."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "eval_test.db"))
+    install_fake_jwks(monkeypatch)
     monkeypatch.setattr(agent_main, "backend", lambda: TestClient(app=backend_app))
     return TestClient(backend_app)
 
@@ -174,7 +176,8 @@ def test_evaluation_run_isolation_guardrails_and_checkpoint_cleanup(
 
         sign_off_res = client.post(
             f"/api/claims/{copy_id}/sign-off",
-            json={"handler_id": "HND-01", "note": "Attempted sign-off"},
+            json={"note": "Attempted sign-off"},
+            headers=auth_headers(DANA_EMAIL),
         )
         assert sign_off_res.status_code == 409
 
@@ -249,6 +252,7 @@ def test_hand_verified_evaluation_scoring_measures(
     proxy_ok = client.post(
         "/api/evaluations/start",
         json={"dataset": "eval", "tiny_only": True, "concurrency": 5},
+        headers=auth_headers(DANA_EMAIL),
     )
     assert proxy_ok.status_code == 200
     assert proxy_ok.json()["run_id"] == "EVL-PROXY-1"

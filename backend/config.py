@@ -65,6 +65,7 @@ class BackendConfig:
     plans_file: str
     handlers_file: str
     company_file: str
+    supabase_url: str
 
 
 def _resolve_database_url() -> str | None:
@@ -122,4 +123,5 @@ def get_backend_config() -> BackendConfig:
         plans_file=os.getenv("UNDERCOVER_PLANS_FILE", DEFAULT_PLANS_FILE),
         handlers_file=os.getenv("UNDERCOVER_HANDLERS_FILE", DEFAULT_HANDLERS_FILE),
         company_file=os.getenv("UNDERCOVER_COMPANY_FILE", DEFAULT_COMPANY_FILE),
+        supabase_url=os.getenv("VITE_SUPABASE_URL", "").strip().rstrip("/"),
     )

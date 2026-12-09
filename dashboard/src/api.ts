@@ -1,3 +1,4 @@
+import { getAccessToken } from "./supabase";
 import type {
   AgentRunDetail,
   AgentRunSummary,
@@ -76,7 +77,12 @@ export function formatTimestamp(iso: string | null): string {
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init);
+  const token = getAccessToken();
+  const headers = new Headers(init?.headers);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const response = await fetch(url, { ...init, headers });
   if (!response.ok) {
     let detail = `HTTP ${String(response.status)} for ${url}`;
     try {
@@ -110,6 +116,10 @@ export async function fetchCustomerDetail(
   customerId: string,
 ): Promise<CustomerDetail> {
   return requestJson<CustomerDetail>(`/api/customers/${customerId}`);
+}
+
+export async function fetchCurrentHandler(): Promise<HandlerDetail> {
+  return requestJson<HandlerDetail>("/api/auth/me");
 }
 
 export async function fetchHandlers(): Promise<HandlerDetail[]> {
@@ -191,7 +201,6 @@ export async function resetAllClaims(): Promise<BulkResetResponse> {
 export async function respondToInboxItem(
   itemId: number,
   action: InboxAction,
-  handlerId: string,
   note: string,
 ): Promise<InboxRespondResponse> {
   return requestJson<InboxRespondResponse>(
@@ -201,7 +210,6 @@ export async function respondToInboxItem(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action,
-        handler_id: handlerId,
         note,
       }),
     },

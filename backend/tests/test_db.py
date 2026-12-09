@@ -224,5 +224,5 @@ def test_schemas_validation() -> None:
     pay_req = schemas.PayRequest(amount=420.0)
     assert pay_req.amount == 420.0
 
-    sign_off_req = schemas.SignOffRequest(handler_id="HND-01", note="Verified bill")
-    assert sign_off_req.handler_id == "HND-01"
+    sign_off_req = schemas.SignOffRequest(note="Verified bill")
+    assert sign_off_req.note == "Verified bill"

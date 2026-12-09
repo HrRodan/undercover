@@ -470,7 +470,6 @@ class PayRequest(BaseModel):
 class SignOffRequest(BaseModel):
     """Request body for handler sign-off on payouts over the approval limit."""
 
-    handler_id: str
     note: str
 
 
@@ -494,7 +493,6 @@ class InboxRespondRequest(BaseModel):
     """Request body for a handler responding to an inbox approval or question."""
 
     action: InboxAction
-    handler_id: str
     note: str
 
 

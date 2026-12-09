@@ -6,8 +6,9 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { setAuthProviderForTests } from "../supabase";
 import {
   makeDetail,
   MOCK_AGENT_STATUS,
@@ -38,6 +39,7 @@ function resolveUrl(input: RequestInfo | URL): string {
 }
 
 const STATIC_GET: Record<string, unknown> = {
+  "/api/auth/me": MOCK_HANDLERS[0],
   "/api/claims": MOCK_CLAIMS,
   "/api/handlers": MOCK_HANDLERS,
   "/api/inbox": [MOCK_INBOX_APPROVAL],
@@ -120,9 +122,27 @@ function makeSwarmFetchMock(dispatchStatus = 200) {
 }
 
 describe("Swarm Dispatch Panel, Per-Claim Telemetry & Scoreboard", () => {
+  beforeEach(() => {
+    setAuthProviderForTests({
+      getSession: () =>
+        Promise.resolve({
+          accessToken: "tok-dana",
+          email: "dana.whitfield@undercover.example",
+        }),
+      signInWithPassword: () =>
+        Promise.resolve({
+          accessToken: "tok-dana",
+          email: "dana.whitfield@undercover.example",
+        }),
+      signOut: () => Promise.resolve(),
+      onAuthStateChange: () => () => undefined,
+    });
+  });
+
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    setAuthProviderForTests(null);
     window.localStorage.clear();
   });
 

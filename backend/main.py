@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from agent.tracing import TraceSpec, flush_traces, traced_span
 from backend import agent_client, db, payout, prechecks
+from backend.auth import CurrentHandler
 from backend.schemas import (
     AgentRunDetail,
     AgentRunSummary,
@@ -142,6 +143,12 @@ def get_customer(customer_id: str, session: DbSession) -> CustomerDetail:
     return db.get_customer_detail(session, customer_id)
 
 
+@app.get("/api/auth/me", operation_id="get_current_handler_profile")
+def get_current_handler_profile(handler: CurrentHandler) -> HandlerDetail:
+    """Return the signed-in claims handler profile verified from the JWT."""
+    return handler
+
+
 @app.get("/api/handlers", operation_id="list_handlers")
 def list_handlers(session: DbSession) -> list[HandlerDetail]:
     """Return all claims handlers."""
@@ -170,26 +177,29 @@ def upsert_inbox_item(
 
 @app.post("/api/inbox/{item_id}/respond", operation_id="respond_to_inbox_item")
 def respond_to_inbox_item(
-    item_id: int, payload: InboxRespondRequest, session: DbSession
+    item_id: int,
+    payload: InboxRespondRequest,
+    handler: CurrentHandler,
+    session: DbSession,
 ) -> InboxRespondResponse:
     """Record a handler inbox response and asynchronously resume the claim agent."""
     spec = TraceSpec(
         name=f"handler-inbox-{payload.action}",
         as_type="span",
         session_id=f"inbox-item-{item_id}",
-        user_id=payload.handler_id,
+        user_id=handler.handler_id,
         tags=["undercover", "handler-inbox", payload.action],
         metadata={
             "item_id": item_id,
-            "handler_id": payload.handler_id,
+            "handler_id": handler.handler_id,
             "action": payload.action,
         },
         trace_name=f"handler-inbox-{payload.action}",
-        input_data=payload.model_dump(),
+        input_data={**payload.model_dump(), "handler_id": handler.handler_id},
     )
     with traced_span(spec) as observation:
         claim_detail, inbox_item, resume_payload = db.respond_to_inbox_item(
-            session, item_id, payload
+            session, item_id, payload, handler.handler_id
         )
         notified = agent_client.notify_resume_claim(
             claim_detail.claim_id, resume_payload
@@ -362,22 +372,25 @@ def fail_claim(
 
 @app.post("/api/claims/{claim_id}/sign-off", operation_id="sign_off_claim")
 def sign_off_claim(
-    claim_id: str, payload: SignOffRequest, session: DbSession
+    claim_id: str,
+    payload: SignOffRequest,
+    handler: CurrentHandler,
+    session: DbSession,
 ) -> ClaimDetail:
     """Record handler sign-off on a held claim and notify the Agent Service."""
     spec = TraceSpec(
         name=f"handler-sign-off: {claim_id}",
         as_type="span",
         session_id=f"claim-{claim_id}-{claim_id}",
-        user_id=payload.handler_id,
+        user_id=handler.handler_id,
         tags=["undercover", "handler-sign-off"],
-        metadata={"claim_id": claim_id, "handler_id": payload.handler_id},
+        metadata={"claim_id": claim_id, "handler_id": handler.handler_id},
         trace_name=f"handler-sign-off: {claim_id}",
-        input_data={"claim_id": claim_id, "handler_id": payload.handler_id},
+        input_data={"claim_id": claim_id, "handler_id": handler.handler_id},
     )
     with traced_span(spec) as observation:
         result, resume_payload = db.sign_off_claim_payout(
-            session, claim_id, payload.handler_id, payload.note
+            session, claim_id, handler.handler_id, payload.note
         )
         notified = agent_client.notify_resume_claim(claim_id, resume_payload)
         observation.update(
@@ -393,7 +406,9 @@ def sign_off_claim(
 
 
 @app.post("/api/claims/{claim_id}/run", operation_id="run_claim_agent")
-def run_claim_agent(claim_id: str, session: DbSession) -> RunAcceptedResponse:
+def run_claim_agent(
+    claim_id: str, _handler: CurrentHandler, session: DbSession
+) -> RunAcceptedResponse:
     """Dispatch a single claim to the UnderCover Agent Service."""
     dispatched = db.prepare_claims_for_dispatch(
         session, [claim_id], force_reset_decided=True
@@ -408,7 +423,7 @@ def run_claim_agent(claim_id: str, session: DbSession) -> RunAcceptedResponse:
 
 @app.post("/api/claims/run-selected", operation_id="run_selected_claims")
 def run_selected_claims(
-    payload: RunSelectedClaimsRequest, session: DbSession
+    payload: RunSelectedClaimsRequest, _handler: CurrentHandler, session: DbSession
 ) -> RunAcceptedResponse:
     """Dispatch a selected group of claims to run in parallel in the Agent Service."""
     dispatched = db.prepare_claims_for_dispatch(
@@ -424,7 +439,7 @@ def run_selected_claims(
 
 @app.post("/api/claims/run-all", operation_id="run_all_claims")
 def run_all_claims(
-    payload: RunAllClaimsRequest, session: DbSession
+    payload: RunAllClaimsRequest, _handler: CurrentHandler, session: DbSession
 ) -> RunAcceptedResponse:
     """Dispatch up to limit waiting claims to run in parallel in the Agent Service."""
     waiting_ids = db.select_waiting_claim_ids(session, payload.limit)
@@ -440,7 +455,9 @@ def run_all_claims(
 
 
 @app.post("/api/dispatches/start", operation_id="start_dispatch")
-def start_dispatch(payload: StartDispatchRequest) -> StartRunAcceptedResponse:
+def start_dispatch(
+    payload: StartDispatchRequest, _handler: CurrentHandler
+) -> StartRunAcceptedResponse:
     """Start a swarm dispatch with concurrency N for up to max_claims claims."""
     status_code, body = agent_client.start_dispatch(
         payload.concurrency, payload.max_claims
@@ -500,7 +517,9 @@ def stop_running_agent_runs(session: DbSession) -> StopRunningRunsResponse:
 
 
 @app.post("/api/evaluations/start", operation_id="start_evaluation")
-def start_evaluation(payload: StartEvaluationRequest) -> StartRunAcceptedResponse:
+def start_evaluation(
+    payload: StartEvaluationRequest, _handler: CurrentHandler
+) -> StartRunAcceptedResponse:
     """Start a labelled dataset evaluation at concurrency N via the Agent Service."""
     status_code, body = agent_client.start_evaluation(
         payload.dataset, payload.tiny_only, payload.concurrency
@@ -548,7 +567,7 @@ def get_evaluation(run_id: str, session: DbSession) -> AgentRunDetail:
 
 
 @app.post("/api/claims/stop-all", operation_id="stop_all_claims")
-def stop_all_claims(session: DbSession) -> StopAllResponse:
+def stop_all_claims(_handler: CurrentHandler, session: DbSession) -> StopAllResponse:
     """Stop all running claim agents and return in-progress claims to waiting."""
     agent_reply = agent_client.notify_stop_all()
     agent_stopped = (
@@ -567,7 +586,9 @@ def stop_all_claims(session: DbSession) -> StopAllResponse:
 
 
 @app.post("/api/claims/{claim_id}/reset", operation_id="reset_single_claim")
-def reset_single_claim(claim_id: str, session: DbSession) -> ClaimResetResponse:
+def reset_single_claim(
+    claim_id: str, _handler: CurrentHandler, session: DbSession
+) -> ClaimResetResponse:
     """Reset one claim's state, steps, notes, inbox items, payment, and checkpoints."""
     detail = db.reset_single_claim(session, claim_id)
     notified = agent_client.notify_reset_claim(claim_id)
@@ -576,7 +597,9 @@ def reset_single_claim(claim_id: str, session: DbSession) -> ClaimResetResponse:
 
 @app.post("/api/claims/reset-selected", operation_id="reset_selected_claims")
 def reset_selected_claims(
-    payload: ResetSelectedClaimsRequest, session: DbSession
+    payload: ResetSelectedClaimsRequest,
+    _handler: CurrentHandler,
+    session: DbSession,
 ) -> BulkResetResponse:
     """Reset a selected group of claims including steps, notes, and payments."""
     claims, reset_ids = db.reset_selected_claims(session, payload.claim_ids)
@@ -585,7 +608,7 @@ def reset_selected_claims(
 
 
 @app.post("/api/claims/reset", operation_id="reset_claims")
-def reset_claims(session: DbSession) -> BulkResetResponse:
+def reset_claims(_handler: CurrentHandler, session: DbSession) -> BulkResetResponse:
     """Reset all claims, steps, notes, inbox items, payments, and checkpoints."""
     claims = db.reset_claims(session)
     notified = agent_client.notify_reset_all([c.claim_id for c in claims])

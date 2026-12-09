@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
+import { DANA_EMAIL, getAuthHeaders, signInAs } from "./authHelper";
 
-const STUB_AGENT_URL = "http://127.0.0.1:8003";
+const STUB_AGENT_URL = "http://127.0.0.1:18003";
 
 interface StubCall {
   method: string;
@@ -74,9 +75,10 @@ test("starts swarm dispatch with N, starts evaluation with N, and renders Scoreb
   page,
   request,
 }) => {
+  const headers = await getAuthHeaders(request, DANA_EMAIL);
   await request.post(`${STUB_AGENT_URL}/_clear`);
-  await request.post("/api/claims/reset");
-  await page.goto("/");
+  await request.post("/api/claims/reset", { headers });
+  await signInAs(page, DANA_EMAIL);
 
   // 1. Start a swarm dispatch for 10 claims with 7 parallel agents -> reaches stub /dispatch
   await page.getByLabel("Claims to process").selectOption("10");

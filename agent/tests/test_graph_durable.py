@@ -13,6 +13,14 @@ from langgraph.checkpoint.memory import InMemorySaver
 from agent import main
 from backend import agent_client
 from backend.main import app
+from backend.tests.auth_helpers import (
+    DANA_EMAIL,
+    ELENA_EMAIL,
+    MARCUS_EMAIL,
+    PRIYA_EMAIL,
+    auth_headers,
+    install_fake_jwks,
+)
 
 
 class StubModel(GenericFakeChatModel):
@@ -27,6 +35,7 @@ class StubModel(GenericFakeChatModel):
 def isolated_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Configure an isolated SQLite DB and patch agent.main.backend."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "durable_test.db"))
+    install_fake_jwks(monkeypatch)
     monkeypatch.setattr(main, "backend", lambda: TestClient(app))
     monkeypatch.setattr(
         agent_client, "notify_resume_claim", lambda _cid, _payload: True
@@ -128,9 +137,9 @@ def test_over_limit_pause_and_handler_approve_pays_once(
         f"/api/inbox/{item_id}/respond",
         json={
             "action": "approve",
-            "handler_id": "HND-01",
             "note": "Checked hospital invoice.",
         },
+        headers=auth_headers(DANA_EMAIL),
     )
     assert resp.status_code == 200
     assert resp.json()["claim"]["status"] == "in_progress"
@@ -192,9 +201,9 @@ def test_over_limit_send_back_to_agent_revises_decision(
         f"/api/inbox/{item_id}/respond",
         json={
             "action": "send_back",
-            "handler_id": "HND-02",
             "note": "Subtract the $1,340 hotel voucher.",
         },
+        headers=auth_headers(MARCUS_EMAIL),
     )
 
     resumed = main.resume_claim(
@@ -240,9 +249,9 @@ def test_over_limit_reject_and_decline_ends_without_payment(
         f"/api/inbox/{item_id}/respond",
         json={
             "action": "reject_decline",
-            "handler_id": "HND-05",
             "note": "Pre-existing condition excluded.",
         },
+        headers=auth_headers(ELENA_EMAIL),
     )
     resumed = main.resume_claim(
         "CLM-1003",
@@ -305,9 +314,9 @@ def test_ask_handler_question_interrupt_and_resume(
         f"/api/inbox/{item_id}/respond",
         json={
             "action": "answer_question",
-            "handler_id": "HND-03",
             "note": "Yes, accept the lodge letter.",
         },
+        headers=auth_headers(PRIYA_EMAIL),
     )
     resumed = main.resume_claim(
         "CLM-1005",

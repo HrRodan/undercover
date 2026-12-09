@@ -34,9 +34,17 @@ function PendingResponseForm({
 }>) {
   const [note, setNote] = useState("");
   const isQuestion = item.kind === "question";
+  const canApprove = Boolean(activeHandler?.can_approve_over_limit);
 
   return (
     <div className="inbox-response-box">
+      {!isQuestion && activeHandler && !canApprove ? (
+        <p className="permission-notice" role="status">
+          {activeHandler.name} ({activeHandler.role}) cannot sign off payouts
+          over the approval limit. Only a handler authorized for over-limit
+          payouts can approve and release payment.
+        </p>
+      ) : null}
       <label htmlFor={`inbox-note-${String(item.id)}`} className="meta-label">
         {isQuestion ? "Handler Answer" : "Handler Note (optional)"}
       </label>
@@ -91,7 +99,7 @@ function PendingResponseForm({
             <button
               type="button"
               className="btn-emerald"
-              disabled={!activeHandler}
+              disabled={!activeHandler || !canApprove}
               onClick={() => {
                 onRespond(item.id, "approve", note);
               }}

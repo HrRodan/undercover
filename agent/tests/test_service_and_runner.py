@@ -21,6 +21,7 @@ from agent import runner as agent_runner
 from agent import service as agent_service
 from backend import agent_client
 from backend.main import app as backend_app
+from backend.tests.auth_helpers import DANA_EMAIL, auth_headers, install_fake_jwks
 
 
 class ThreadSafeStubModel(GenericFakeChatModel):
@@ -57,6 +58,7 @@ class ThreadSafeStubModel(GenericFakeChatModel):
 def isolated_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Configure isolated SQLite backend and patch agent backend factory."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "runner_test.db"))
+    install_fake_jwks(monkeypatch)
     monkeypatch.setattr(agent_main, "backend", lambda: TestClient(backend_app))
     monkeypatch.setattr(
         agent_client, "notify_resume_claim", lambda _cid, _payload: True
@@ -154,9 +156,9 @@ def test_agent_service_endpoints_and_offline_recovery(
             f"/api/inbox/{item_id}/respond",
             json={
                 "action": "approve",
-                "handler_id": "HND-01",
                 "note": "Approved offline.",
             },
+            headers=auth_headers(DANA_EMAIL),
         )
         assert isolated_backend.get("/api/claims/CLM-1003").json()["status"] == (
             "in_progress"

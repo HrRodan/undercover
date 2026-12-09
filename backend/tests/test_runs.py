@@ -18,6 +18,7 @@ from agent import runner as agent_runner
 from agent import service as agent_service
 from backend import agent_client
 from backend.main import app as backend_app
+from backend.tests.auth_helpers import DANA_EMAIL, auth_headers, install_fake_jwks
 
 
 class MultiOutcomeStubModel(GenericFakeChatModel):
@@ -84,6 +85,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Create isolated SQLite DB wired into agent.main.backend."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "runs_test.db"))
     monkeypatch.setenv("UNDERCOVER_INCLUDE_EXTRA_TIERS", "0")
+    install_fake_jwks(monkeypatch)
     monkeypatch.setattr(agent_main, "backend", lambda: TestClient(backend_app))
     return TestClient(backend_app)
 
@@ -107,7 +109,11 @@ def test_start_dispatch_backend_proxy_status_codes(
             },
         ),
     )
-    ok = client.post("/api/dispatches/start", json={"concurrency": 5, "max_claims": 10})
+    ok = client.post(
+        "/api/dispatches/start",
+        json={"concurrency": 5, "max_claims": 10},
+        headers=auth_headers(DANA_EMAIL),
+    )
     assert ok.status_code == 200
     assert ok.json()["run_id"] == "DSP-123"
     assert ok.json()["concurrency"] == 5
@@ -122,7 +128,9 @@ def test_start_dispatch_backend_proxy_status_codes(
         ),
     )
     conflict = client.post(
-        "/api/dispatches/start", json={"concurrency": 3, "max_claims": 25}
+        "/api/dispatches/start",
+        json={"concurrency": 3, "max_claims": 25},
+        headers=auth_headers(DANA_EMAIL),
     )
     assert conflict.status_code == 409
 
@@ -132,7 +140,9 @@ def test_start_dispatch_backend_proxy_status_codes(
         lambda _n, _limit: (503, {"detail": "Agent service is not running."}),
     )
     offline = client.post(
-        "/api/dispatches/start", json={"concurrency": 3, "max_claims": 25}
+        "/api/dispatches/start",
+        json={"concurrency": 3, "max_claims": 25},
+        headers=auth_headers(DANA_EMAIL),
     )
     assert offline.status_code == 503
     assert "not running" in offline.json()["detail"].lower()

@@ -288,10 +288,12 @@ function useSelectedClaimState(setErrorMessage: (msg: string | null) => void) {
 }
 
 function useLivePolling(
+  enabled: boolean,
   hasLiveWork: boolean,
   refreshLiveData: () => Promise<void>,
 ): void {
   useEffect(() => {
+    if (!enabled) return;
     const intervalMs = hasLiveWork ? 1000 : 3500;
     const timer = window.setInterval(() => {
       if (!hasLiveWork && document.hidden) return;
@@ -300,10 +302,10 @@ function useLivePolling(
     return () => {
       window.clearInterval(timer);
     };
-  }, [hasLiveWork, refreshLiveData]);
+  }, [enabled, hasLiveWork, refreshLiveData]);
 }
 
-export function useDashboardData() {
+export function useDashboardData(enabled = true) {
   const [claims, setClaims] = useState<ClaimSummary[]>([]);
   const [inboxItems, setInboxItems] = useState<HandlerInboxItem[]>([]);
   const [payments, setPayments] = useState<PaymentDetail[]>([]);
@@ -391,6 +393,7 @@ export function useDashboardData() {
   );
 
   useEffect(() => {
+    if (!enabled) return;
     const initialStoredHandler = readStoredHandlerId();
     let cancelled = false;
     let retryTimer: number | null = null;
@@ -461,6 +464,7 @@ export function useDashboardData() {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
   }, [
+    enabled,
     sel.loadSelectedClaimBundle,
     sel.selectedClaimIdRef,
     sel.setSelectedClaimId,
@@ -474,7 +478,7 @@ export function useDashboardData() {
     evaluations,
     claims,
   });
-  useLivePolling(hasLiveWork, refreshLiveData);
+  useLivePolling(enabled, hasLiveWork, refreshLiveData);
 
   return {
     claims,

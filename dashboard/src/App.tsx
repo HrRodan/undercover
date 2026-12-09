@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  fetchCurrentHandler,
   resetAllClaims,
   resetSelectedClaims,
   resetSingleClaim,
@@ -15,17 +16,25 @@ import { ClaimsQueue } from "./components/ClaimsQueue";
 import { DispatchPanel } from "./components/DispatchPanel";
 import { HandlerInbox } from "./components/HandlerInbox";
 import { InstructionsView } from "./components/InstructionsView";
+import { LoginView } from "./components/LoginView";
 import { OverviewMetrics } from "./components/OverviewMetrics";
 import { PayoutsView } from "./components/PayoutsView";
 import { ScoreboardView } from "./components/ScoreboardView";
 import { type ActiveTab, Topbar } from "./components/Topbar";
+import {
+  type AuthSession,
+  getCurrentSession,
+  onAuthStateChange,
+  signInWithPassword,
+  signOut,
+} from "./supabase";
 import type {
   AgentStatusResponse,
   EvalDatasetName,
   HandlerDetail,
   InboxAction,
 } from "./types";
-import { storeHandlerId, useDashboardData } from "./useDashboardData";
+import { useDashboardData } from "./useDashboardData";
 
 type DashboardData = ReturnType<typeof useDashboardData>;
 
@@ -156,29 +165,147 @@ function WorkspaceView({
   );
 }
 
+function useHandlerAuth() {
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [currentHandler, setCurrentHandler] = useState<HandlerDetail | null>(
+    null,
+  );
+  const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getCurrentSession()
+      .then((initial) => {
+        if (active) {
+          setSession(initial);
+          setAuthReady(true);
+        }
+      })
+      .catch(() => {
+        if (active) setAuthReady(true);
+      });
+
+    const unsubscribe = onAuthStateChange((nextSession) => {
+      if (!active) return;
+      setSession(nextSession);
+      if (!nextSession) {
+        setCurrentHandler(null);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    void fetchCurrentHandler()
+      .then((profile) => {
+        if (!cancelled) {
+          setCurrentHandler(profile);
+          setAuthError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setAuthError(
+          resolveErrorMessage(
+            err,
+            "Your account could not be verified as a claims handler.",
+          ),
+        );
+        void signOut().then(() => {
+          if (!cancelled) {
+            setSession(null);
+            setCurrentHandler(null);
+          }
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
+
+  const handleSignIn = (email: string, password: string) => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    void signInWithPassword(email, password)
+      .then((nextSession) => {
+        setSession(nextSession);
+      })
+      .catch((err: unknown) => {
+        setAuthError(
+          resolveErrorMessage(err, "Sign-in failed. Check your credentials."),
+        );
+      })
+      .finally(() => {
+        setIsSigningIn(false);
+      });
+  };
+
+  const handleSignOut = () => {
+    void signOut().finally(() => {
+      setSession(null);
+      setCurrentHandler(null);
+      setAuthError(null);
+    });
+  };
+
+  const activeHandler = session ? currentHandler : null;
+
+  return {
+    session,
+    currentHandler: activeHandler,
+    authReady,
+    authError,
+    isSigningIn,
+    handleSignIn,
+    handleSignOut,
+  };
+}
+
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("workspace");
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
-  const data = useDashboardData();
+  const auth = useHandlerAuth();
+  const isSignedIn = Boolean(auth.session && auth.currentHandler);
+  const data = useDashboardData(isSignedIn);
 
   const claimsById = useMemo(
     () => Object.fromEntries(data.claims.map((c) => [c.claim_id, c])),
     [data.claims],
   );
 
-  const activeHandler: HandlerDetail | null = useMemo(() => {
-    const matched = data.handlers.find(
-      (h) => h.handler_id === data.activeHandlerId,
-    );
-    if (matched) return matched;
-    return data.handlers.length > 0 ? data.handlers[0] : null;
-  }, [data.handlers, data.activeHandlerId]);
-
   const pendingInboxCount = useMemo(
     () => data.inboxItems.filter((i) => i.status === "pending").length,
     [data.inboxItems],
   );
+
+  if (!auth.authReady || (auth.session && !auth.currentHandler)) {
+    return (
+      <div className="login-shell">
+        <section className="panel login-card" aria-label="Loading session">
+          <h1 className="brand-title">UnderCover</h1>
+          <p className="brand-subtitle">Verifying handler sign-in...</p>
+        </section>
+      </div>
+    );
+  }
+
+  if (!isSignedIn) {
+    return (
+      <LoginView
+        errorMessage={auth.authError}
+        isSubmitting={auth.isSigningIn}
+        onSignIn={auth.handleSignIn}
+      />
+    );
+  }
 
   const runDispatch = (
     task: () => Promise<unknown>,
@@ -205,10 +332,10 @@ export function App() {
     action: InboxAction,
     note: string,
   ) => {
-    if (!activeHandler) return;
+    if (!auth.currentHandler) return;
     data.setErrorMessage(null);
     data.boostPolling();
-    void respondToInboxItem(itemId, action, activeHandler.handler_id, note)
+    void respondToInboxItem(itemId, action, note)
       .then(async (res) => {
         if (data.selectedClaimId === res.claim.claim_id) {
           data.setClaimDetail(res.claim);
@@ -243,13 +370,9 @@ export function App() {
         activeTab={activeTab}
         theme={theme}
         pendingInboxCount={pendingInboxCount}
-        handlers={data.handlers}
-        activeHandlerId={activeHandler ? activeHandler.handler_id : ""}
+        currentHandler={auth.currentHandler}
         onSelectTab={setActiveTab}
-        onSelectHandler={(handlerId) => {
-          data.setActiveHandlerId(handlerId);
-          storeHandlerId(handlerId);
-        }}
+        onSignOut={auth.handleSignOut}
         onToggleTheme={() => {
           const nextTheme = theme === "light" ? "dark" : "light";
           setTheme(nextTheme);
@@ -268,7 +391,7 @@ export function App() {
           <WorkspaceView
             data={data}
             checkedIds={checkedIds}
-            activeHandler={activeHandler}
+            activeHandler={auth.currentHandler}
             onSetCheckedIds={setCheckedIds}
             onRunDispatch={runDispatch}
             onRespondInbox={handleRespondInbox}
@@ -286,7 +409,7 @@ export function App() {
           <HandlerInbox
             items={data.inboxItems}
             claimsById={claimsById}
-            activeHandler={activeHandler}
+            activeHandler={auth.currentHandler}
             onRespond={handleRespondInbox}
             onInspectClaim={inspectClaim}
           />

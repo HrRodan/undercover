@@ -43,6 +43,7 @@ function InlineInboxActionBanner({
 }>) {
   const [note, setNote] = useState("");
   const isQuestion = item.kind === "question";
+  const canApprove = Boolean(activeHandler?.can_approve_over_limit);
 
   return (
     <div
@@ -61,6 +62,13 @@ function InlineInboxActionBanner({
         ) : null}
       </div>
       <p className="compact-text">{item.prompt_body}</p>
+      {!isQuestion && activeHandler && !canApprove ? (
+        <p className="permission-notice" role="status">
+          {activeHandler.name} ({activeHandler.role}) cannot sign off payouts
+          over the approval limit. A Senior Claims Handler must sign off this
+          payout.
+        </p>
+      ) : null}
       <label htmlFor={`detail-note-${String(item.id)}`} className="meta-label">
         {isQuestion ? "Handler Answer" : "Handler Note (optional)"}
       </label>
@@ -118,7 +126,7 @@ function InlineInboxActionBanner({
             <button
               type="button"
               className="btn-emerald"
-              disabled={!activeHandler}
+              disabled={!activeHandler || !canApprove}
               onClick={() => {
                 onRespondInbox(item.id, "approve", note);
                 setNote("");

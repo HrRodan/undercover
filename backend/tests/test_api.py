@@ -10,12 +10,22 @@ from fastapi.testclient import TestClient
 from backend import agent_client
 from backend import prechecks as backend_prechecks
 from backend.main import app
+from backend.tests.auth_helpers import (
+    DANA_EMAIL,
+    ELENA_EMAIL,
+    LUKAS_EMAIL,
+    MARCUS_EMAIL,
+    PRIYA_EMAIL,
+    auth_headers,
+    install_fake_jwks,
+)
 
 
 @pytest.fixture
 def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Return a TestClient configured against an isolated SQLite database."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "api_test.db"))
+    install_fake_jwks(monkeypatch)
     monkeypatch.setattr(agent_client, "notify_run_claims", lambda _ids: True)
     monkeypatch.setattr(
         agent_client, "notify_resume_claim", lambda _cid, _payload: True
@@ -215,9 +225,9 @@ def test_handler_inbox_approval_send_back_decline_and_question(
         f"/api/inbox/{item_id}/respond",
         json={
             "action": "approve",
-            "handler_id": "HND-04",
             "note": "Hospital invoice verified.",
         },
+        headers=auth_headers(LUKAS_EMAIL),
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -258,9 +268,9 @@ def test_handler_inbox_approval_send_back_decline_and_question(
         f"/api/inbox/{sb_item['id']}/respond",
         json={
             "action": "send_back",
-            "handler_id": "HND-02",
             "note": "Double check the $200 airline credit.",
         },
+        headers=auth_headers(MARCUS_EMAIL),
     )
     assert sb_resp.status_code == 200
     assert sb_resp.json()["claim"]["status"] == "in_progress"
@@ -290,9 +300,9 @@ def test_handler_inbox_approval_send_back_decline_and_question(
         f"/api/inbox/{rej_item['id']}/respond",
         json={
             "action": "reject_decline",
-            "handler_id": "HND-05",
             "note": "Excluded under unattended items clause.",
         },
+        headers=auth_headers(ELENA_EMAIL),
     )
     assert rej_resp.status_code == 200
     assert rej_resp.json()["claim"]["status"] == "decided"
@@ -317,9 +327,9 @@ def test_handler_inbox_approval_send_back_decline_and_question(
         f"/api/inbox/{q_item['id']}/respond",
         json={
             "action": "answer_question",
-            "handler_id": "HND-03",
             "note": "Yes, accept it.",
         },
+        headers=auth_headers(PRIYA_EMAIL),
     )
     assert q_resp.status_code == 200
     assert q_resp.json()["claim"]["status"] == "in_progress"
@@ -337,17 +347,23 @@ def test_run_dispatch_granular_reset_and_failures(
         lambda ids: dispatched_batches.append(ids) or True,
     )
 
-    r1 = api_client.post("/api/claims/CLM-1001/run")
+    r1 = api_client.post("/api/claims/CLM-1001/run", headers=auth_headers(DANA_EMAIL))
     assert r1.status_code == 200
     assert r1.json()["claim_ids"] == ["CLM-1001"]
 
     r_sel = api_client.post(
-        "/api/claims/run-selected", json={"claim_ids": ["CLM-1002", "CLM-1004"]}
+        "/api/claims/run-selected",
+        json={"claim_ids": ["CLM-1002", "CLM-1004"]},
+        headers=auth_headers(DANA_EMAIL),
     )
     assert r_sel.status_code == 200
     assert r_sel.json()["claim_ids"] == ["CLM-1002", "CLM-1004"]
 
-    r_all = api_client.post("/api/claims/run-all", json={"limit": 3})
+    r_all = api_client.post(
+        "/api/claims/run-all",
+        json={"limit": 3},
+        headers=auth_headers(DANA_EMAIL),
+    )
     assert r_all.status_code == 200
     assert len(r_all.json()["claim_ids"]) == 3
 
@@ -364,7 +380,9 @@ def test_run_dispatch_granular_reset_and_failures(
         )
         api_client.post(f"/api/claims/{cid}/pay", json={"amount": 200.0})
 
-    reset_one = api_client.post("/api/claims/CLM-1001/reset")
+    reset_one = api_client.post(
+        "/api/claims/CLM-1001/reset", headers=auth_headers(DANA_EMAIL)
+    )
     assert reset_one.status_code == 200
     assert reset_one.json()["claim"]["status"] == "waiting"
     assert reset_one.json()["claim"]["payment"] is None
@@ -372,7 +390,9 @@ def test_run_dispatch_granular_reset_and_failures(
     assert api_client.get("/api/claims/CLM-1002").json()["payment_status"] == "paid"
 
     reset_sel = api_client.post(
-        "/api/claims/reset-selected", json={"claim_ids": ["CLM-1002"]}
+        "/api/claims/reset-selected",
+        json={"claim_ids": ["CLM-1002"]},
+        headers=auth_headers(DANA_EMAIL),
     )
     assert reset_sel.status_code == 200
     assert api_client.get("/api/payments").json() == []
@@ -386,7 +406,7 @@ def test_run_dispatch_granular_reset_and_failures(
     assert f2.json()["attempts"] == 2
 
     # Full reset clears all 75 claims
-    reset_all = api_client.post("/api/claims/reset")
+    reset_all = api_client.post("/api/claims/reset", headers=auth_headers(DANA_EMAIL))
     assert reset_all.status_code == 200
     assert len(reset_all.json()["claims"]) == 75
     assert all(c["status"] == "waiting" for c in reset_all.json()["claims"])
@@ -405,9 +425,10 @@ def test_sign_off_persists_when_agent_offline_and_404s(
     assert (
         api_client.post(
             "/api/claims/CLM-1001/sign-off",
-            json={"handler_id": "HND-99", "note": ""},
+            json={"note": ""},
+            headers=auth_headers(DANA_EMAIL),
         ).status_code
-        == 404
+        == 409
     )
 
     api_client.post(
@@ -421,7 +442,8 @@ def test_sign_off_persists_when_agent_offline_and_404s(
     )
     so = api_client.post(
         "/api/claims/CLM-1003/sign-off",
-        json={"handler_id": "HND-01", "note": "Approved offline"},
+        json={"note": "Approved offline"},
+        headers=auth_headers(DANA_EMAIL),
     )
     assert so.status_code == 200
     assert so.json()["signed_off_by"] == "HND-01"
@@ -466,7 +488,7 @@ def test_stop_all_claims_endpoint_returns_in_progress_to_waiting(
             "reason": "Excluded.",
         },
     )
-    api_client.post("/api/claims/CLM-1002/run")
+    api_client.post("/api/claims/CLM-1002/run", headers=auth_headers(DANA_EMAIL))
     assert api_client.get("/api/claims/CLM-1002").json()["status"] == "in_progress"
 
     stop_called: list[bool] = []
@@ -479,7 +501,7 @@ def test_stop_all_claims_endpoint_returns_in_progress_to_waiting(
         ),
     )
 
-    res = api_client.post("/api/claims/stop-all")
+    res = api_client.post("/api/claims/stop-all", headers=auth_headers(DANA_EMAIL))
     assert res.status_code == 200
     body = res.json()
     assert body["status"] == "stopped"
