@@ -5,6 +5,7 @@ import type {
   AgentStatusResponse,
   AggregateMetricsSummary,
   AllowedModelDetail,
+  AutoImprovementSessionDetail,
   BulkResetResponse,
   ClaimDetail,
   ClaimResetResponse,
@@ -17,6 +18,7 @@ import type {
   EvalDatasetName,
   HandlerDetail,
   HandlerInboxItem,
+  ImprovementRoundDetail,
   InboxAction,
   InboxRespondResponse,
   InstructionsResponse,
@@ -334,4 +336,69 @@ export async function updatePlatformSettings(
 
 export async function fetchAllowedModels(): Promise<AllowedModelDetail[]> {
   return requestJson<AllowedModelDetail[]>("/api/allowed-models");
+}
+
+export async function fetchImprovementRounds(): Promise<
+  ImprovementRoundDetail[]
+> {
+  return requestJson<ImprovementRoundDetail[]>("/api/improvement/rounds");
+}
+
+export async function fetchActiveAutoSession(): Promise<AutoImprovementSessionDetail | null> {
+  return requestJson<AutoImprovementSessionDetail | null>(
+    "/api/improvement/auto-sessions/active",
+  );
+}
+
+export async function startImprovementRound(): Promise<StartRunAcceptedResponse> {
+  return requestJson<StartRunAcceptedResponse>(
+    "/api/improvement/rounds/start",
+    { method: "POST" },
+  );
+}
+
+export async function startAutoImprovement(
+  targetRounds: number,
+  allowAutoRecipe: boolean,
+): Promise<StartRunAcceptedResponse> {
+  return requestJson<StartRunAcceptedResponse>("/api/improvement/auto/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      target_rounds: targetRounds,
+      allow_auto_recipe: allowAutoRecipe,
+    }),
+  });
+}
+
+export async function approveImprovementProposal(
+  roundId: string,
+): Promise<StartRunAcceptedResponse> {
+  return requestJson<StartRunAcceptedResponse>(
+    `/api/improvement/rounds/${roundId}/approve`,
+    { method: "POST" },
+  );
+}
+
+export async function rejectImprovementProposal(
+  roundId: string,
+  reason: string,
+): Promise<StartRunAcceptedResponse> {
+  return requestJson<StartRunAcceptedResponse>(
+    `/api/improvement/rounds/${roundId}/reject`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    },
+  );
+}
+
+export async function stopImprovementRound(
+  roundId: string,
+): Promise<ImprovementRoundDetail> {
+  return requestJson<ImprovementRoundDetail>(
+    `/api/improvement/rounds/${roundId}/stop`,
+    { method: "POST" },
+  );
 }

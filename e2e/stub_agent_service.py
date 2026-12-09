@@ -125,3 +125,103 @@ def stop_all() -> dict[str, Any]:
     """Record a stop-all termination call."""
     RECORDED_CALLS.append({"method": "POST", "url": "/stop", "body": None})
     return {"status": "stopped", "stopped_claim_ids": [], "cancelled_queued": 0}
+
+
+@app.post("/improvement/rounds/start")
+async def stub_start_improvement_round(request: Request) -> dict[str, Any]:
+    """Record a /improvement/rounds/start call for E2E tests."""
+    body = await request.json()
+    RECORDED_CALLS.append(
+        {"method": "POST", "url": "/improvement/rounds/start", "body": body}
+    )
+    if ACTIVE_STATE["run_id"] is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {ACTIVE_STATE['run_id']} is already running.",
+        )
+    return {
+        "status": "accepted",
+        "round_id": "RND-E2E-001",
+        "kind": "improvement",
+        "concurrency": 1,
+        "message": "Improvement round accepted.",
+    }
+
+
+@app.post("/improvement/auto/start")
+async def stub_start_auto_improvement(request: Request) -> dict[str, Any]:
+    """Record a /improvement/auto/start call for E2E tests."""
+    body = await request.json()
+    RECORDED_CALLS.append(
+        {"method": "POST", "url": "/improvement/auto/start", "body": body}
+    )
+    if ACTIVE_STATE["run_id"] is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {ACTIVE_STATE['run_id']} is already running.",
+        )
+    return {
+        "status": "accepted",
+        "session_id": "AUTO-E2E-001",
+        "kind": "auto_improvement",
+        "concurrency": 1,
+        "message": "Auto Mode session accepted.",
+    }
+
+
+@app.post("/improvement/rounds/{round_id}/approve")
+async def stub_approve_proposal(round_id: str, request: Request) -> dict[str, Any]:
+    """Record a proposal approval call for E2E tests."""
+    body = await request.json()
+    RECORDED_CALLS.append(
+        {
+            "method": "POST",
+            "url": f"/improvement/rounds/{round_id}/approve",
+            "body": body,
+        }
+    )
+    if ACTIVE_STATE["run_id"] is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {ACTIVE_STATE['run_id']} is already running.",
+        )
+    return {
+        "status": "accepted",
+        "round_id": round_id,
+        "kind": "improvement",
+        "message": "Proposal approved.",
+    }
+
+
+@app.post("/improvement/rounds/{round_id}/reject")
+async def stub_reject_proposal(round_id: str, request: Request) -> dict[str, Any]:
+    """Record a proposal rejection call for E2E tests."""
+    body = await request.json()
+    RECORDED_CALLS.append(
+        {
+            "method": "POST",
+            "url": f"/improvement/rounds/{round_id}/reject",
+            "body": body,
+        }
+    )
+    if ACTIVE_STATE["run_id"] is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {ACTIVE_STATE['run_id']} is already running.",
+        )
+    return {
+        "status": "accepted",
+        "round_id": round_id,
+        "kind": "improvement",
+        "message": "Proposal rejected.",
+    }
+
+
+@app.post("/improvement/rounds/{round_id}/stop")
+async def stub_stop_improvement_round(round_id: str, request: Request) -> dict[str, Any]:
+    """Record an improvement round stop call for E2E tests."""
+    body = await request.json()
+    RECORDED_CALLS.append(
+        {"method": "POST", "url": f"/improvement/rounds/{round_id}/stop", "body": body}
+    )
+    return {"status": "stopped", "round_id": round_id}

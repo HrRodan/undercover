@@ -48,12 +48,37 @@ class ResetThreadsRequest(BaseModel):
     claim_ids: list[str]
 
 
+class ImprovementActorRequest(BaseModel):
+    """Handler identity passed by the backend for improvement mutations."""
+
+    handler_id: str
+    handler_name: str
+
+
+class StartAutoImprovementServiceRequest(BaseModel):
+    """Request body starting a multi-round Auto Mode session."""
+
+    target_rounds: int = Field(ge=1, le=10)
+    allow_auto_recipe: bool
+    handler_id: str
+    handler_name: str
+
+
+class RejectImprovementServiceRequest(BaseModel):
+    """Request body rejecting a pending proposal with handler feedback."""
+
+    reason: str
+    handler_id: str
+    handler_name: str
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialize checkpointer, mark stale runs stopped, and recover inbox resumes."""
+    """Initialize checkpointer, mark stale runs/rounds stopped, recover inbox."""
     get_checkpointer()
     runner = get_runner()
     runner.mark_stale_runs_stopped()
+    runner.mark_stale_improvement_rounds_stopped()
     runner.recover_pending_claims(inbox_only=True)
     yield
     close_checkpointer()
@@ -130,3 +155,81 @@ def recover_claims() -> dict[str, Any]:
     """Recover any claims interrupted by a restart or answered while offline."""
     recovered = get_runner().recover_pending_claims()
     return {"status": "ok", "recovered": recovered}
+
+
+@app.post(
+    "/improvement/rounds/start",
+    operation_id="service_start_improvement_round",
+)
+def service_start_improvement_round(
+    payload: ImprovementActorRequest,
+) -> dict[str, Any]:
+    """Start one interactive HITL improvement round, or return 409 if busy."""
+    try:
+        return get_runner().start_improvement_round(
+            payload.handler_id, payload.handler_name
+        )
+    except ActiveRunConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post(
+    "/improvement/auto/start",
+    operation_id="service_start_auto_improvement",
+)
+def service_start_auto_improvement(
+    payload: StartAutoImprovementServiceRequest,
+) -> dict[str, Any]:
+    """Start a multi-round Auto Mode session, or return 409 if busy."""
+    try:
+        return get_runner().start_auto_improvement(
+            payload.target_rounds,
+            payload.allow_auto_recipe,
+            payload.handler_id,
+            payload.handler_name,
+        )
+    except ActiveRunConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post(
+    "/improvement/rounds/{round_id}/approve",
+    operation_id="service_approve_improvement_proposal",
+)
+def service_approve_improvement_proposal(
+    round_id: str, payload: ImprovementActorRequest
+) -> dict[str, Any]:
+    """Approve a pending proposal and resume the improver, or return 409 if busy."""
+    try:
+        return get_runner().approve_improvement_proposal(
+            round_id, payload.handler_id, payload.handler_name
+        )
+    except ActiveRunConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post(
+    "/improvement/rounds/{round_id}/reject",
+    operation_id="service_reject_improvement_proposal",
+)
+def service_reject_improvement_proposal(
+    round_id: str, payload: RejectImprovementServiceRequest
+) -> dict[str, Any]:
+    """Reject a pending proposal with feedback and resume, or return 409 if busy."""
+    try:
+        return get_runner().reject_improvement_proposal(
+            round_id, payload.reason, payload.handler_id, payload.handler_name
+        )
+    except ActiveRunConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post(
+    "/improvement/rounds/{round_id}/stop",
+    operation_id="service_stop_improvement_round",
+)
+def service_stop_improvement_round(
+    round_id: str, _payload: ImprovementActorRequest
+) -> dict[str, Any]:
+    """Cancel an active improvement round or Auto Mode session."""
+    return get_runner().stop_improvement_round(round_id)

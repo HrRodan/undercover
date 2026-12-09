@@ -441,10 +441,13 @@ export interface BulkResetResponse {
 
 export type {
   AllowedModelDetail,
+  AutoImprovementSessionDetail,
   ConfigDiffResponse,
   ConfigRollbackDetail,
   ConfigVersionDetail,
   DiffLine,
+  ImprovementProposalDetail,
+  ImprovementRoundDetail,
   PlatformSettingsDetail,
   RecipeDiffResponse,
   RecipeVersionDetail,

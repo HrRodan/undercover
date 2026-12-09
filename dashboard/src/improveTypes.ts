@@ -139,3 +139,69 @@ export interface RecipeDiffResponse {
   to_version: number;
   diff: TextDiffDetail;
 }
+
+export interface AutoImprovementSessionDetail {
+  session_id: string;
+  status: string;
+  target_rounds: number;
+  completed_rounds: number;
+  allow_auto_recipe: boolean;
+  started_by: string;
+  started_by_name: string;
+  stop_reason: string | null;
+  total_cost_usd: number;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface ImprovementProposalDetail {
+  id: number;
+  round_id: string;
+  kind: "config" | "recipe";
+  status: string;
+  tool_call_id: string;
+  proposed_model: string | null;
+  proposed_reasoning_effort: string | null;
+  proposed_text: string;
+  base_model: string | null;
+  base_reasoning_effort: string | null;
+  reason: string;
+  decision_by: string | null;
+  decision_by_name: string | null;
+  decision_note: string | null;
+  resulting_version: number | null;
+  diff: TextDiffDetail;
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface ImprovementRoundDetail {
+  round_id: string;
+  round_number: number;
+  thread_id: string;
+  mode: string;
+  auto_session_id: string | null;
+  status: string;
+  stage: string;
+  stage_detail: string;
+  base_version: number;
+  candidate_version: number | null;
+  recipe_version: number;
+  new_recipe_version: number | null;
+  started_by: string;
+  started_by_name: string;
+  kept: boolean | null;
+  verdict_reason: string | null;
+  held_out_before: VersionScoreSummary | null;
+  held_out_after: VersionScoreSummary | null;
+  settings_snapshot: PlatformSettingsDetail;
+  improver_cost_usd: number;
+  eval_cost_usd: number;
+  judge_cost_usd: number;
+  total_cost_usd: number;
+  error_message: string | null;
+  pending_proposal: ImprovementProposalDetail | null;
+  proposals: ImprovementProposalDetail[];
+  started_at: string;
+  finished_at: string | null;
+}

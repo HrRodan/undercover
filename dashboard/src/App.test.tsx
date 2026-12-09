@@ -52,6 +52,9 @@ const STATIC_GET_MAP: Record<string, unknown> = {
   "/api/metrics/summary": MOCK_METRICS_SUMMARY,
   "/api/runs": [MOCK_DISPATCH_RUN],
   "/api/evaluations": [MOCK_EVAL_SUMMARY],
+  "/api/improvement/rounds": [],
+  "/api/improvement/auto-sessions/active": null,
+  "/api/improvement/recipes": [],
   "/api/instructions": {
     instructions: "You are the UnderCover Claim Agent.",
     claim_instructions: "You are the UnderCover Claim Agent.",

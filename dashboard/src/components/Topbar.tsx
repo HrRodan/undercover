@@ -5,6 +5,7 @@ export type ActiveTab =
   | "inbox"
   | "payouts"
   | "scoreboard"
+  | "improvement"
   | "configuration"
   | "settings";
 
@@ -12,6 +13,7 @@ export interface TopbarProps {
   activeTab: ActiveTab;
   effectiveTheme: "light" | "dark";
   pendingInboxCount: number;
+  pendingProposalCount: number;
   currentHandler: HandlerDetail | null;
   activeConfig: ConfigVersionDetail | null;
   onSelectTab: (tab: ActiveTab) => void;
@@ -24,6 +26,7 @@ const NAV_TABS: readonly { id: ActiveTab; label: string }[] = [
   { id: "inbox", label: "Handler Inbox" },
   { id: "payouts", label: "Payouts Ledger" },
   { id: "scoreboard", label: "Scoreboard" },
+  { id: "improvement", label: "Improvement" },
   { id: "configuration", label: "Configuration" },
   { id: "settings", label: "Settings" },
 ];
@@ -32,6 +35,7 @@ export function Topbar({
   activeTab,
   effectiveTheme,
   pendingInboxCount,
+  pendingProposalCount,
   currentHandler,
   activeConfig,
   onSelectTab,
@@ -74,6 +78,11 @@ export function Topbar({
               {item.id === "inbox" && pendingInboxCount > 0 ? (
                 <span className="tab-pill pill-amber mono-num">
                   {String(pendingInboxCount)}
+                </span>
+              ) : null}
+              {item.id === "improvement" && pendingProposalCount > 0 ? (
+                <span className="tab-pill pill-amber mono-num">
+                  {String(pendingProposalCount)}
                 </span>
               ) : null}
             </button>

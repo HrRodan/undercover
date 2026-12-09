@@ -5,14 +5,16 @@ import threading
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.types import Command
 
-from agent import dispatcher
+from agent import dispatcher, improver, improver_api
 from agent import main as agent_main
 from agent.cancellation import (
     ClaimCancelledError,
@@ -27,6 +29,18 @@ from agent.tools import MAX_ATTEMPTS_BEFORE_HANDLER, get_backend_client
 
 class ActiveRunConflictError(Exception):
     """Raised when starting a dispatch or evaluation while another run is active."""
+
+
+@dataclass(frozen=True)
+class _AutoSessionSpec:
+    """Parameters for running a background multi-round Auto Mode session."""
+
+    session_id: str
+    target_rounds: int
+    allow_auto_recipe: bool
+    handler_id: str
+    handler_name: str
+    token: RunCancellationToken
 
 
 def _warm_ssl() -> None:
@@ -76,11 +90,13 @@ class ClaimAgentRunner:
         max_concurrency: int | None = None,
         llm: BaseChatModel | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
+        improver_llm: BaseChatModel | None = None,
     ) -> None:
         """Initialize the worker pool and per-claim concurrency lock set."""
         cfg = get_agent_config()
         self._max_concurrency = max(1, max_concurrency or cfg.max_concurrency)
         self._llm = llm
+        self._improver_llm = improver_llm
         self._checkpointer = checkpointer
         self._executor = ThreadPoolExecutor(
             max_workers=self._max_concurrency,
@@ -494,6 +510,323 @@ class ClaimAgentRunner:
                 ids: list[str] = list(res.json().get("stopped_run_ids") or [])
                 return ids
         return []
+
+    def mark_stale_improvement_rounds_stopped(self) -> dict[str, Any]:
+        """Stop stale 'running' rounds/sessions on startup; keep waiting_approval."""
+        with suppress(Exception):
+            return improver_api.stop_stale_rounds()
+        return {"stopped_round_ids": [], "stopped_session_ids": []}
+
+    def _improver_deps(self) -> improver.ImproverRunDeps:
+        """Build ImproverRunDeps wired to this runner's models and hooks."""
+        return improver.ImproverRunDeps(
+            improver_llm=self._improver_llm,
+            claim_llm=self._llm,
+            improver_checkpointer=self._checkpointer,
+            claim_checkpointer=self._checkpointer,
+            on_claim_start=self._mark_swarm_claim_start,
+            on_claim_finish=self._mark_swarm_claim_finish,
+        )
+
+    def _clear_active_run(self, run_id: str) -> None:
+        """Release the unified single-run lock if run_id still holds it."""
+        with self._lock:
+            if self._active_run_id == run_id:
+                self._active_run_id = None
+                self._active_run_kind = None
+                self._active_run_cancel = None
+                self._active_run_thread = None
+            self._active_claims = set(self._cancel_tokens.keys())
+
+    def _execute_interactive_round(
+        self,
+        round_id: str,
+        invoke_input: Any,
+        run_baseline: bool,
+        token: RunCancellationToken,
+    ) -> None:
+        """Run one interactive improver stretch and release lock when paused/done."""
+        try:
+            improver.execute_interactive_stretch(
+                round_id,
+                invoke_input,
+                run_baseline=run_baseline,
+                deps=self._improver_deps(),
+                cancel_token=token,
+            )
+        finally:
+            self._clear_active_run(round_id)
+
+    def start_improvement_round(
+        self, handler_id: str, handler_name: str
+    ) -> dict[str, Any]:
+        """Start one interactive HITL improvement round, refusing with 409 if busy."""
+        round_id = (
+            f"RND-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+        )
+        thread_id = f"improver-{round_id}"
+        token = RunCancellationToken()
+        with self._lock:
+            if self._active_run_id is not None:
+                raise ActiveRunConflictError(
+                    f"A {self._active_run_kind} run ({self._active_run_id}) "
+                    "is already running."
+                )
+            try:
+                improver_api.create_round(
+                    {
+                        "round_id": round_id,
+                        "thread_id": thread_id,
+                        "mode": "manual",
+                        "auto_session_id": None,
+                        "started_by": handler_id,
+                        "started_by_name": handler_name,
+                    }
+                )
+            except Exception as exc:
+                raise ActiveRunConflictError(str(exc)) from exc
+
+            self._active_run_id = round_id
+            self._active_run_kind = "improvement"
+            self._active_run_cancel = token
+            start_input = {
+                "messages": [{"role": "user", "content": improver._ROUND_START_MESSAGE}]
+            }
+            worker = threading.Thread(
+                target=self._execute_interactive_round,
+                args=(round_id, start_input, True, token),
+                name=f"improve-{round_id}",
+                daemon=True,
+            )
+            self._active_run_thread = worker
+        worker.start()
+        return {
+            "status": "accepted",
+            "round_id": round_id,
+            "kind": "improvement",
+            "concurrency": 1,
+            "message": f"Started improvement round {round_id}.",
+        }
+
+    def _decide_and_resume_proposal(
+        self,
+        round_id: str,
+        decision: str,
+        handler_id: str,
+        handler_name: str,
+        note: str,
+    ) -> dict[str, Any]:
+        """Acquire run lock, record proposal decision, and resume improver."""
+        token = RunCancellationToken()
+        with self._lock:
+            if self._active_run_id is not None:
+                raise ActiveRunConflictError(
+                    f"A {self._active_run_kind} run ({self._active_run_id}) "
+                    "is already running."
+                )
+            rnd = improver_api.get_round(round_id)
+            pending = rnd.get("pending_proposal")
+            if rnd.get("status") != "waiting_approval" or not pending:
+                raise ActiveRunConflictError(
+                    f"Round {round_id} has no pending proposal awaiting approval."
+                )
+            prop_id = int(pending["id"])
+            improver_api.decide_proposal(
+                round_id,
+                prop_id,
+                {
+                    "decision": decision,
+                    "handler_id": handler_id,
+                    "handler_name": handler_name,
+                    "note": note,
+                },
+            )
+            resume_decision: dict[str, Any] = {"type": decision}
+            if decision == "reject":
+                resume_decision["message"] = note or "Rejected by handler."
+            resume_cmd = Command(resume={"decisions": [resume_decision]})
+
+            self._active_run_id = round_id
+            self._active_run_kind = "improvement"
+            self._active_run_cancel = token
+            worker = threading.Thread(
+                target=self._execute_interactive_round,
+                args=(round_id, resume_cmd, False, token),
+                name=f"improve-resume-{round_id}",
+                daemon=True,
+            )
+            self._active_run_thread = worker
+        worker.start()
+        verb = "Approved" if decision == "approve" else "Rejected"
+        return {
+            "status": "accepted",
+            "round_id": round_id,
+            "kind": "improvement",
+            "message": f"{verb} proposal on {round_id}; resuming improver.",
+        }
+
+    def approve_improvement_proposal(
+        self, round_id: str, handler_id: str, handler_name: str
+    ) -> dict[str, Any]:
+        """Approve a pending improver proposal and resume the round."""
+        return self._decide_and_resume_proposal(
+            round_id, "approve", handler_id, handler_name, ""
+        )
+
+    def reject_improvement_proposal(
+        self, round_id: str, reason: str, handler_id: str, handler_name: str
+    ) -> dict[str, Any]:
+        """Reject a pending improver proposal with handler feedback and resume."""
+        return self._decide_and_resume_proposal(
+            round_id, "reject", handler_id, handler_name, reason
+        )
+
+    def _execute_auto_session(self, spec: _AutoSessionSpec) -> None:
+        """Run up to target_rounds sequential Auto Mode rounds."""
+        completed = 0
+        final_status = "completed"
+        stop_reason: str | None = None
+        try:
+            for idx in range(1, spec.target_rounds + 1):
+                if spec.token.is_cancelled():
+                    final_status = "stopped"
+                    stop_reason = "Stopped by handler."
+                    break
+                round_id = (
+                    f"RND-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}"
+                    f"-{uuid.uuid4().hex[:6]}"
+                )
+                improver_api.create_round(
+                    {
+                        "round_id": round_id,
+                        "thread_id": f"improver-{round_id}",
+                        "mode": "auto",
+                        "auto_session_id": spec.session_id,
+                        "started_by": spec.handler_id,
+                        "started_by_name": spec.handler_name,
+                    }
+                )
+                final_round = improver.run_auto_round(
+                    improver.AutoRoundSpec(
+                        round_id=round_id,
+                        allow_auto_recipe=spec.allow_auto_recipe,
+                        handler_id=spec.handler_id,
+                        handler_name=spec.handler_name,
+                        deps=self._improver_deps(),
+                        cancel_token=spec.token,
+                    )
+                )
+                rnd_status = str(final_round.get("status") or "")
+                if rnd_status == "stopped" or spec.token.is_cancelled():
+                    final_status = "stopped"
+                    stop_reason = str(
+                        final_round.get("stage_detail") or "Stopped during auto round."
+                    )
+                    break
+                if rnd_status == "failed":
+                    final_status = "failed"
+                    stop_reason = str(
+                        final_round.get("error_message") or "Auto round failed."
+                    )
+                    break
+                completed = idx
+                with suppress(Exception):
+                    improver_api.update_auto_session(
+                        spec.session_id,
+                        {
+                            "status": "running",
+                            "completed_rounds": completed,
+                            "stop_reason": None,
+                        },
+                    )
+                if final_round.get("candidate_version") is None:
+                    stop_reason = "Improver proposed no further changes."
+                    break
+        except Exception as exc:  # noqa: BLE001
+            final_status = "stopped" if spec.token.is_cancelled() else "failed"
+            stop_reason = str(exc)
+        finally:
+            with suppress(Exception):
+                improver_api.update_auto_session(
+                    spec.session_id,
+                    {
+                        "status": final_status,
+                        "completed_rounds": completed,
+                        "stop_reason": stop_reason,
+                    },
+                )
+            self._clear_active_run(spec.session_id)
+
+    def start_auto_improvement(
+        self,
+        target_rounds: int,
+        allow_auto_recipe: bool,
+        handler_id: str,
+        handler_name: str,
+    ) -> dict[str, Any]:
+        """Start a multi-round Auto Mode session, refusing with 409 if busy."""
+        clamped = max(1, min(10, int(target_rounds)))
+        session_id = (
+            f"AUTO-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+        )
+        token = RunCancellationToken()
+        with self._lock:
+            if self._active_run_id is not None:
+                raise ActiveRunConflictError(
+                    f"A {self._active_run_kind} run ({self._active_run_id}) "
+                    "is already running."
+                )
+            try:
+                improver_api.create_auto_session(
+                    {
+                        "session_id": session_id,
+                        "target_rounds": clamped,
+                        "allow_auto_recipe": allow_auto_recipe,
+                        "started_by": handler_id,
+                        "started_by_name": handler_name,
+                    }
+                )
+            except Exception as exc:
+                raise ActiveRunConflictError(str(exc)) from exc
+
+            self._active_run_id = session_id
+            self._active_run_kind = "auto_improvement"
+            self._active_run_cancel = token
+            spec = _AutoSessionSpec(
+                session_id=session_id,
+                target_rounds=clamped,
+                allow_auto_recipe=allow_auto_recipe,
+                handler_id=handler_id,
+                handler_name=handler_name,
+                token=token,
+            )
+            worker = threading.Thread(
+                target=self._execute_auto_session,
+                args=(spec,),
+                name=f"auto-improve-{session_id}",
+                daemon=True,
+            )
+            self._active_run_thread = worker
+        worker.start()
+        return {
+            "status": "accepted",
+            "session_id": session_id,
+            "kind": "auto_improvement",
+            "concurrency": 1,
+            "message": f"Started Auto Mode session {session_id} for {clamped} rounds.",
+        }
+
+    def stop_improvement_round(self, round_id: str) -> dict[str, Any]:
+        """Cancel an in-flight improvement round or Auto Mode session."""
+        with self._lock:
+            cancel = self._active_run_cancel
+            active_kind = self._active_run_kind
+            active_id = self._active_run_id
+        if cancel is not None and (
+            active_id == round_id or active_kind in ("improvement", "auto_improvement")
+        ):
+            cancel.cancel()
+        return {"status": "stopped", "round_id": round_id}
 
     def stop_all(self) -> dict[str, Any]:
         """Terminate all queued and running claim agents and active swarm runs."""

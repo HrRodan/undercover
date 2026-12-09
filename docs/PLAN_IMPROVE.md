@@ -293,7 +293,7 @@ Implements the 6th part of the agent (`agent/improver.py`) and its isolated back
 Running `run_evaluation` inside a fresh `contextvars.Context` avoids LangGraph checkpointer context bleeding from the improver's thread into the child claim graphs. Implementing Auto Mode directly on top of the exact same `HumanInTheLoopMiddleware` interrupt loop guarantees zero behavioral divergence between Manual and Auto rounds: invalid models still bounce back to the improver, every change still generates a full structured diff and audit record, and every candidate version is still gated by the deterministic held-out rule and spending cap.
 
 #### Success Criteria
-- [ ] Unit tests in `agent/tests/test_improver.py` with a stub model & stub judge verify:
+- [x] Unit tests in `agent/tests/test_improver.py` with a stub model & stub judge verify:
   - A config proposal changes nothing until approved; approving creates the new version, runs 1 eval + 2 held-out evals, and keeps or rolls back via backend rule.
   - Rejecting a proposal passes the handler's rejection reason back into the improver's conversation so it can propose again.
   - Proposing a disallowed model/reasoning effort returns an error directly to the improver without pausing for a handler.
@@ -302,8 +302,8 @@ Running `run_evaluation` inside a fresh `contextvars.Context` avoids LangGraph c
   - **Auto Mode** with `X=2` runs 2 sequential rounds automatically, logs `"Auto (started by ...)"` provenance + diffs, applies held-out gating after each round, and stops early when Stop is triggered.
   - A round waiting for approval survives a simulated runner restart (checkpointer resumes from persisted `thread_id`).
   - `test_the_agent_cant_read_the_scoreboard` confirms `agent/tools.py` has zero functions referencing scores, evaluations, or improver endpoints.
-- [ ] Dashboard Vitest tests verify `ImprovementView` renders live round stages, Manual vs. Auto Mode (`X` rounds) controls, Pending Proposal `<DiffView />` with Approve/Reject, pure-SVG `<VersionScoresChart />`, Rounds table, and Recipe versions diff.
-- [ ] `npm run check` passes completely offline (`ruff`, `pyright`, `pytest >= 80%`, `prettier`, `eslint`, `tsc`, `vitest >= 80%`, `playwright`).
+- [x] Dashboard Vitest tests verify `ImprovementView` renders live round stages, Manual vs. Auto Mode (`X` rounds) controls, Pending Proposal `<DiffView />` with Approve/Reject, pure-SVG `<VersionScoresChart />`, Rounds table, and Recipe versions diff.
+- [x] `npm run check` passes completely offline (`ruff`, `pyright`, `pytest >= 80%`, `prettier`, `eslint`, `tsc`, `vitest >= 80%`, `playwright`).
 
 ---
 

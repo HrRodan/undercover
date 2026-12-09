@@ -21,6 +21,7 @@ import type {
   AgentStatusResponse,
   AggregateMetricsSummary,
   AllowedModelDetail,
+  AutoImprovementSessionDetail,
   ClaimDetail as ClaimDetailModel,
   ClaimsManualResponse,
   ClaimSummary,
@@ -29,11 +30,13 @@ import type {
   CustomerDetail,
   HandlerDetail,
   HandlerInboxItem,
+  ImprovementRoundDetail,
   InstructionsResponse,
   PaymentDetail,
   PlatformSettingsDetail,
   PolicyDetail,
   PolicyWordingResponse,
+  RecipeVersionDetail,
 } from "./types";
 
 function usePollBoost() {
@@ -143,23 +146,52 @@ function useConfigAndSettingsState() {
   const [platformSettings, setPlatformSettings] =
     useState<PlatformSettingsDetail | null>(null);
   const [allowedModels, setAllowedModels] = useState<AllowedModelDetail[]>([]);
+  const [improvementRounds, setImprovementRounds] = useState<
+    ImprovementRoundDetail[]
+  >([]);
+  const [activeAutoSession, setActiveAutoSession] =
+    useState<AutoImprovementSessionDetail | null>(null);
+  const [recipeVersions, setRecipeVersions] = useState<RecipeVersionDetail[]>(
+    [],
+  );
 
   const applyConfigSnapshot = useCallback((snap: LiveSnapshot) => {
     if (snap.configVersionsData) setConfigVersions(snap.configVersionsData);
     if (snap.rollbacksData) setConfigRollbacks(snap.rollbacksData);
     if (snap.settingsData) setPlatformSettings(snap.settingsData);
+    if (snap.improvementRoundsData) {
+      setImprovementRounds(snap.improvementRoundsData);
+    }
+    if (snap.activeAutoSessionData !== undefined) {
+      setActiveAutoSession(snap.activeAutoSessionData);
+    }
+    if (snap.recipeVersionsData) setRecipeVersions(snap.recipeVersionsData);
   }, []);
+
+  const applyConfigBundle = useCallback(
+    (bundle: Awaited<ReturnType<typeof fetchInitialDashboardBundle>>) => {
+      setConfigVersions(bundle.configVersionsData);
+      setConfigRollbacks(bundle.rollbacksData);
+      setPlatformSettings(bundle.settingsData);
+      setAllowedModels(bundle.allowedModelsData);
+      setImprovementRounds(bundle.improvementRoundsData);
+      setActiveAutoSession(bundle.activeAutoSessionData);
+      setRecipeVersions(bundle.recipeVersionsData);
+    },
+    [],
+  );
 
   return {
     configVersions,
-    setConfigVersions,
     configRollbacks,
-    setConfigRollbacks,
     platformSettings,
     setPlatformSettings,
     allowedModels,
-    setAllowedModels,
+    improvementRounds,
+    activeAutoSession,
+    recipeVersions,
     applyConfigSnapshot,
+    applyConfigBundle,
   };
 }
 
@@ -267,10 +299,7 @@ export function useDashboardData(enabled = true) {
           setAgentStatus(bundle.statusData);
           setMetricsSummary(bundle.metricsData);
           setEvaluations(bundle.evalsData);
-          cfg.setConfigVersions(bundle.configVersionsData);
-          cfg.setConfigRollbacks(bundle.rollbacksData);
-          cfg.setPlatformSettings(bundle.settingsData);
-          cfg.setAllowedModels(bundle.allowedModelsData);
+          cfg.applyConfigBundle(bundle);
           void fetchClaimsManual()
             .then(setManual)
             .catch(() => null);
@@ -316,10 +345,7 @@ export function useDashboardData(enabled = true) {
     };
   }, [
     enabled,
-    cfg.setAllowedModels,
-    cfg.setConfigRollbacks,
-    cfg.setConfigVersions,
-    cfg.setPlatformSettings,
+    cfg.applyConfigBundle,
     sel.loadSelectedClaimBundle,
     sel.selectedClaimIdRef,
     sel.setSelectedClaimId,
@@ -332,6 +358,8 @@ export function useDashboardData(enabled = true) {
     latestDispatch,
     evaluations,
     claims,
+    improvementRounds: cfg.improvementRounds,
+    activeAutoSession: cfg.activeAutoSession,
   });
   useLivePolling(enabled, hasLiveWork, refreshLiveData);
 
@@ -358,6 +386,9 @@ export function useDashboardData(enabled = true) {
     platformSettings: cfg.platformSettings,
     setPlatformSettings: cfg.setPlatformSettings,
     allowedModels: cfg.allowedModels,
+    improvementRounds: cfg.improvementRounds,
+    activeAutoSession: cfg.activeAutoSession,
+    recipeVersions: cfg.recipeVersions,
     wording,
     manual,
     isDispatching,

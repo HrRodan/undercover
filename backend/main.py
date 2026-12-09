@@ -992,3 +992,14 @@ def check_improver_eval_budget(
 def apply_improver_verdict(round_id: str, session: DbSession) -> VerdictResponse:
     """Apply deterministic keep-or-roll-back verdict from held-out round evals."""
     return improvement.apply_round_verdict(session, round_id, db._WRITE_LOCK)
+
+
+@app.post(
+    "/api/improver/rounds/{round_id}/stop",
+    operation_id="stop_improver_round_internal",
+)
+def stop_improver_round_internal(
+    round_id: str, payload: RejectProposalRequest, session: DbSession
+) -> ImprovementRoundDetail:
+    """Stop an improvement round internally (e.g. mid-eval spending limit cutoff)."""
+    return improvement.stop_round(session, round_id, payload.reason, db._WRITE_LOCK)

@@ -1,4 +1,5 @@
 import {
+  fetchActiveAutoSession,
   fetchAgentStatus,
   fetchAllowedModels,
   fetchClaimDetail,
@@ -8,12 +9,14 @@ import {
   fetchEvaluationDetail,
   fetchEvaluations,
   fetchHandlers,
+  fetchImprovementRounds,
   fetchInboxItems,
   fetchInstructions,
   fetchMetricsSummary,
   fetchPayments,
   fetchPlatformSettings,
   fetchPolicyWording,
+  fetchRecipeVersions,
   fetchRunDetail,
   fetchRuns,
 } from "./api";
@@ -22,11 +25,14 @@ import type {
   AgentRunSummary,
   AgentStatusResponse,
   AllowedModelDetail,
+  AutoImprovementSessionDetail,
   ClaimSummary,
   ConfigRollbackDetail,
   ConfigVersionDetail,
   HandlerInboxItem,
+  ImprovementRoundDetail,
   PaymentDetail,
+  RecipeVersionDetail,
 } from "./types";
 
 export const DEFAULT_AGENT_STATUS: AgentStatusResponse = {
@@ -55,6 +61,9 @@ export async function fetchInitialDashboardBundle() {
     rollbacksData,
     settingsData,
     allowedModelsData,
+    improvementRoundsData,
+    activeAutoSessionData,
+    recipeVersionsData,
   ] = await Promise.all([
     fetchClaims(),
     fetchHandlers(),
@@ -70,6 +79,15 @@ export async function fetchInitialDashboardBundle() {
     fetchConfigRollbacks().catch(() => [] as ConfigRollbackDetail[]),
     fetchPlatformSettings().catch(() => null),
     fetchAllowedModels().catch(() => [] as AllowedModelDetail[]),
+    fetchImprovementRounds()
+      .then((v) => (Array.isArray(v) ? v : []))
+      .catch(() => [] as ImprovementRoundDetail[]),
+    fetchActiveAutoSession()
+      .then((v) => (v && "session_id" in v ? v : null))
+      .catch(() => null as AutoImprovementSessionDetail | null),
+    fetchRecipeVersions()
+      .then((v) => (Array.isArray(v) ? v : []))
+      .catch(() => [] as RecipeVersionDetail[]),
   ]);
   return {
     claimsData,
@@ -86,6 +104,9 @@ export async function fetchInitialDashboardBundle() {
     rollbacksData,
     settingsData,
     allowedModelsData,
+    improvementRoundsData,
+    activeAutoSessionData,
+    recipeVersionsData,
   };
 }
 
@@ -133,6 +154,9 @@ export async function fetchLiveSnapshot(
     configVersionsData,
     rollbacksData,
     settingsData,
+    improvementRoundsData,
+    activeAutoSessionData,
+    recipeVersionsData,
     detail,
   ] = await Promise.all([
     fetchClaims().catch(() => null),
@@ -145,6 +169,15 @@ export async function fetchLiveSnapshot(
     fetchConfigVersions().catch(() => null),
     fetchConfigRollbacks().catch(() => null),
     fetchPlatformSettings().catch(() => null),
+    fetchImprovementRounds()
+      .then((v) => (Array.isArray(v) ? v : null))
+      .catch(() => null),
+    fetchActiveAutoSession()
+      .then((v) => (v && "session_id" in v ? v : null))
+      .catch(() => undefined),
+    fetchRecipeVersions()
+      .then((v) => (Array.isArray(v) ? v : null))
+      .catch(() => null),
     targetClaimId
       ? fetchClaimDetail(targetClaimId).catch(() => null)
       : Promise.resolve(null),
@@ -168,6 +201,9 @@ export async function fetchLiveSnapshot(
     configVersionsData,
     rollbacksData,
     settingsData,
+    improvementRoundsData,
+    activeAutoSessionData,
+    recipeVersionsData,
     detail,
     dispatchDetail,
     evalId,
@@ -184,6 +220,8 @@ export function hasActiveLiveWork(args: {
   latestDispatch: AgentRunDetail | null;
   evaluations: AgentRunSummary[];
   claims: ClaimSummary[];
+  improvementRounds: ImprovementRoundDetail[];
+  activeAutoSession: AutoImprovementSessionDetail | null;
 }): boolean {
   return (
     args.isDispatching ||
@@ -193,6 +231,8 @@ export function hasActiveLiveWork(args: {
     Boolean(args.agentStatus.active_run_id) ||
     args.latestDispatch?.status === "running" ||
     args.evaluations.some((ev) => ev.status === "running") ||
-    args.claims.some((c) => c.status === "in_progress")
+    args.claims.some((c) => c.status === "in_progress") ||
+    args.improvementRounds.some((r) => r.status === "running") ||
+    args.activeAutoSession?.status === "running"
   );
 }

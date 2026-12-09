@@ -1,13 +1,18 @@
 import { useMemo, useState } from "react";
 import {
+  approveImprovementProposal,
+  rejectImprovementProposal,
   resetAllClaims,
   resetSelectedClaims,
   resetSingleClaim,
   respondToInboxItem,
   rollbackConfigVersion,
+  startAutoImprovement,
   startDispatch,
   startEvaluation,
+  startImprovementRound,
   stopAllClaims,
+  stopImprovementRound,
   triggerClaimAgent,
   triggerSelectedClaims,
   updatePlatformSettings,
@@ -17,6 +22,7 @@ import { ClaimsQueue } from "./components/ClaimsQueue";
 import { ConfigurationView } from "./components/ConfigurationView";
 import { DispatchPanel } from "./components/DispatchPanel";
 import { HandlerInbox } from "./components/HandlerInbox";
+import { ImprovementView } from "./components/ImprovementView";
 import { LoginView } from "./components/LoginView";
 import { OverviewMetrics } from "./components/OverviewMetrics";
 import { PayoutsView } from "./components/PayoutsView";
@@ -252,12 +258,55 @@ function useDashboardActions(
     }
   };
 
+  const handleStartManualRound = () => {
+    runDispatch(
+      () => startImprovementRound(),
+      "Failed to start improvement round",
+    );
+  };
+
+  const handleStartAutoMode = (
+    targetRounds: number,
+    allowAutoRecipe: boolean,
+  ) => {
+    runDispatch(
+      () => startAutoImprovement(targetRounds, allowAutoRecipe),
+      "Failed to start Auto Mode improvement session",
+    );
+  };
+
+  const handleApproveProposal = (roundId: string) => {
+    runDispatch(
+      () => approveImprovementProposal(roundId),
+      "Failed to approve improver proposal",
+    );
+  };
+
+  const handleRejectProposal = (roundId: string, reason: string) => {
+    runDispatch(
+      () => rejectImprovementProposal(roundId, reason),
+      "Failed to reject improver proposal",
+    );
+  };
+
+  const handleStopRound = (roundId: string) => {
+    runDispatch(
+      () => stopImprovementRound(roundId),
+      "Failed to stop improvement round",
+    );
+  };
+
   return {
     runDispatch,
     handleRespondInbox,
     handleStartEvaluation,
     handleRollbackConfig,
     handleSaveSettings,
+    handleStartManualRound,
+    handleStartAutoMode,
+    handleApproveProposal,
+    handleRejectProposal,
+    handleStopRound,
   };
 }
 
@@ -282,6 +331,13 @@ export function App() {
   const pendingInboxCount = useMemo(
     () => data.inboxItems.filter((i) => i.status === "pending").length,
     [data.inboxItems],
+  );
+  const pendingProposalCount = useMemo(
+    () =>
+      data.improvementRounds.filter(
+        (r) => r.status === "waiting_approval" && r.pending_proposal !== null,
+      ).length,
+    [data.improvementRounds],
   );
 
   if (!auth.authReady || (auth.session && !auth.currentHandler)) {
@@ -316,6 +372,7 @@ export function App() {
         activeTab={activeTab}
         effectiveTheme={effectiveTheme}
         pendingInboxCount={pendingInboxCount}
+        pendingProposalCount={pendingProposalCount}
         currentHandler={auth.currentHandler}
         activeConfig={activeConfig}
         onSelectTab={setActiveTab}
@@ -374,6 +431,23 @@ export function App() {
             }}
             onStartEvaluation={actions.handleStartEvaluation}
             onInspectEvalClaim={inspectClaim}
+          />
+        ) : null}
+
+        {activeTab === "improvement" ? (
+          <ImprovementView
+            rounds={data.improvementRounds}
+            activeAutoSession={data.activeAutoSession}
+            configVersions={data.configVersions}
+            recipes={data.recipeVersions}
+            settings={data.platformSettings}
+            currentHandler={auth.currentHandler}
+            isBusy={data.isDispatching}
+            onStartManualRound={actions.handleStartManualRound}
+            onStartAutoMode={actions.handleStartAutoMode}
+            onApproveProposal={actions.handleApproveProposal}
+            onRejectProposal={actions.handleRejectProposal}
+            onStopRound={actions.handleStopRound}
           />
         ) : null}
 
