@@ -16,8 +16,8 @@
 - **Package & Script Runner:** Always use `uv` (`uv run`, `uv add`, `uv sync`). Never invoke `python`, `python3`, or `pip` directly.
 - **Typing & Docstrings:** Annotate all function signatures and return types so `pyright` passes cleanly. Provide a concise module docstring and a one-line docstring on every FastAPI route and agent tool.
 - **FastAPI Conventions:** Every route must define an explicit `operation_id`, a one-line docstring, `Annotated` dependencies, and no optional inputs unless required by the spec.
-- **Five-Part Agent Architecture:** Keep the agent cleanly split across `agent/graph.py` (claim StateGraph), `agent/tools.py` (claim tools), `agent/checkpointer.py` (per-claim `PostgresSaver` over a shared max-4 `ConnectionPool`), `agent/main.py` (harness seam `work_claim_for_run` + CLI), and `agent/dispatcher.py` (model-free LangGraph swarm dispatcher with `Send` fan-out, `max_concurrency=N`, and `RetryPolicy`). `agent/dispatcher.py` must touch the claim agent only through `work_claim_for_run`.
-- **Answer-Key & Telemetry Boundaries:** Never expose `eval_answer_keys` to claim operations (`GET /api/claims*`) or agent tools. Record OpenRouter token usage, `usage.cost`, and active work duration (excluding handler sign-off waits) via the backend telemetry endpoints for every claim call and segment.
+- **Six-Part Agent Architecture:** Keep the agent cleanly split across `agent/graph.py` (claim StateGraph), `agent/tools.py` (claim tools — strictly isolated from scores, evaluations, and improver routes), `agent/checkpointer.py` (per-claim and per-round `PostgresSaver` over a shared max-4 `ConnectionPool`), `agent/main.py` (harness seam `work_claim_for_run` + CLI), `agent/dispatcher.py` (model-free LangGraph swarm dispatcher with `Send` fan-out, `max_concurrency=N`, and `RetryPolicy`), and `agent/improver.py` + `agent/improver_api.py` (the Improver Agent with `HumanInTheLoopMiddleware`, fresh `contextvars.Context` child evaluation dispatch, and Auto Mode orchestration). `agent/dispatcher.py` must touch the claim agent only through `work_claim_for_run`.
+- **Answer-Key, Held-Out & Telemetry Boundaries:** Never expose `eval_answer_keys` to claim operations (`GET /api/claims*`) or `agent/tools.py`. Never expose held-out claim IDs, stories, or handler reasons to the Improver Agent (`build_optimizer_context` reads `eval` claim diagnostics only). Record OpenRouter token usage, `usage.cost`, judge cost (`judge_cost_usd` separately from agent `total_cost_usd`), and active work duration (excluding handler sign-off waits) via backend telemetry endpoints.
 - **Complexity & Lint Limits (enforced by Ruff):**
   - Cyclomatic complexity (`C90`): max `10` per function.
   - Enabled rule sets: `E`, `F`, `W`, `I`, `B`, `SIM`, `UP`, `PL`, `S` (Bandit security), `PT` (pytest), `FAST` (FastAPI), and `PLR1702` (max nested blocks).
@@ -40,7 +40,7 @@
   - SonarJS (`eslint-plugin-sonarjs`), React Hooks (`eslint-plugin-react-hooks`), and JSX Accessibility (`eslint-plugin-jsx-a11y-x`) rules are enforced as errors.
   - Structural limits: max cyclomatic complexity `15`, max depth `4`, max `5` parameters, max `200` lines per function, and max `500` lines per file (excluding blanks and comments).
   - Unused eslint-disable directives fail the build (`reportUnusedDisableDirectives: "error"`).
-- **Styling:** Follow `docs/BRAND.md` using vanilla CSS with custom properties. No external CSS frameworks.
+- **Styling & Auth Client:** Follow `docs/BRAND.md` using vanilla CSS with custom properties (no external CSS or chart libraries). Centralize Supabase Auth client access in `dashboard/src/supabase.ts` so tests can inject an offline provider without touching network or `.env`.
 
 ## Information Retrieval & Tooling
 

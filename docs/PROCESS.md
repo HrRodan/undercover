@@ -8,9 +8,9 @@
 
 - **Python (`npm run check:python`)**: `ruff format --check`, `ruff check`, `pyright`, and `pytest` with `>= 80%` coverage across `backend/` and `agent/`
 - **TypeScript (`npm run check:ts`)**: `prettier --check`, `eslint`, `tsc`, and `vitest` with `>= 80%` coverage in `dashboard/`
-- **End-to-End (`npm run e2e`)**: Playwright tests (`@playwright/test`) in `e2e/` (`e2e/health.spec.ts` and `e2e/swarm.spec.ts`)
+- **End-to-End (`npm run e2e`)**: Playwright tests (`@playwright/test`) in `e2e/` (`e2e/health.spec.ts`, `e2e/swarm.spec.ts`, `e2e/improve.spec.ts`) running against isolated stub services (Auth, Judge, Agent) and SQLite without `.env`
 
-Live model verification (against Supabase Postgres, OpenRouter `openai/gpt-6-luna`, and Langfuse) replaces the older five-claim cap with one seeded swarm verification sequence (`N=3` dispatch -> `kill -9` on port `8002` -> restart -> `N=25` recovery & concurrency check + `<= 12` Postgres connections + Scoreboard `eval` full `N=25` and `held_out` `tiny` `N=5` evaluations + Langfuse `run_id` tag query).
+Live model verification (against Supabase Postgres, Supabase Auth, OpenRouter `openai/gpt-6-luna` + `openai/gpt-6.1-terra` + `liquid/d1.3-ultra`, and Langfuse) runs after a clean `npm run seed`: sign in as Dana Whitfield, run two interactive improvement rounds (rejecting the first proposal with feedback, approving subsequent proposals), verify held-out scores, verdicts, Langfuse `round-{round_id}` sessions and `run_id`+`round_id` tags, inspect diffs and manual rollback on Configuration, dispatch at `N=25`, confirm Marcus Oyelaran's `403` and UI restrictions on over-limit payouts/settings/rollback/improvement, sign back in as Dana to approve and pay the held claim, and audit Light/Dark screenshots of all pages.
 
 The pre-commit hook runs format, lint, type, and unit test checks automatically on every commit.
 

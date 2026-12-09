@@ -2,7 +2,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig(({ mode }) => ({
-  envDir: mode === "local" ? ".." : undefined,
+  envDir: mode !== "test" && !process.env.VITE_SUPABASE_URL ? ".." : undefined,
   plugins: [react()],
   server: {
     proxy: {

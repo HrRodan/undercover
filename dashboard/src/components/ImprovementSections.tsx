@@ -47,7 +47,7 @@ function formatScorePair(
     return s.grade !== null ? s.grade.toFixed(2) : "—";
   };
   if (!before && !after) return "—";
-  return `${fmt(before)} -> ${fmt(after)}`;
+  return `${fmt(before)} → ${fmt(after)}`;
 }
 
 function ProposalAuditList({
@@ -66,7 +66,7 @@ function ProposalAuditList({
         const titleBase =
           prop.kind === "config" ? "Configuration Proposal" : "Recipe Proposal";
         const suffix = prop.resulting_version
-          ? ` -> v${String(prop.resulting_version)}`
+          ? ` → v${String(prop.resulting_version)}`
           : "";
         return (
           <div key={prop.id} className="proposal-audit-item">
@@ -170,12 +170,12 @@ export function RoundsHistoryTable({
                       <td className="mono-num">
                         v{String(rnd.recipe_version)}
                         {rnd.new_recipe_version
-                          ? ` -> v${String(rnd.new_recipe_version)}`
+                          ? ` → v${String(rnd.new_recipe_version)}`
                           : ""}
                       </td>
                       <td className="mono-num">
                         {rnd.candidate_version !== null
-                          ? `v${String(rnd.base_version)} -> v${String(rnd.candidate_version)}`
+                          ? `v${String(rnd.base_version)} → v${String(rnd.candidate_version)}`
                           : `v${String(rnd.base_version)} (none)`}
                       </td>
                       <td className="amount-cell mono-num">
@@ -338,7 +338,7 @@ export function RecipeVersionsSection({
         <div className="recipe-diff-box">
           <DiffView
             diff={selectedDiff.diff}
-            title={`Recipe v${String(selectedDiff.from_version)} -> v${String(selectedDiff.to_version)}`}
+            title={`Recipe v${String(selectedDiff.from_version)} → v${String(selectedDiff.to_version)}`}
           />
         </div>
       ) : null}

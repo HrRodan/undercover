@@ -31,6 +31,11 @@ const NAV_TABS: readonly { id: ActiveTab; label: string }[] = [
   { id: "settings", label: "Settings" },
 ];
 
+function shortModelName(model: string): string {
+  const idx = model.lastIndexOf("/");
+  return idx >= 0 ? model.slice(idx + 1) : model;
+}
+
 export function Topbar({
   activeTab,
   effectiveTheme,
@@ -46,7 +51,6 @@ export function Topbar({
     <header className="topbar">
       <div className="brand-group">
         <h1 className="brand-title">UnderCover</h1>
-        <span className="brand-subtitle">Claims Platform</span>
         {activeConfig ? (
           <button
             type="button"
@@ -56,7 +60,8 @@ export function Topbar({
               onSelectTab("configuration");
             }}
           >
-            v{String(activeConfig.version)} · {activeConfig.model}
+            v{String(activeConfig.version)} ·{" "}
+            {shortModelName(activeConfig.model)}
           </button>
         ) : null}
       </div>
@@ -92,9 +97,15 @@ export function Topbar({
 
       <div className="topbar-controls">
         {currentHandler ? (
-          <div className="handler-identity" aria-label="Signed-in handler">
+          <div
+            className="handler-identity"
+            aria-label="Signed-in handler"
+            title={`${currentHandler.name} — ${currentHandler.role}`}
+          >
             <span className="handler-identity-name">{currentHandler.name}</span>
-            <span className="brand-subtitle">{currentHandler.role}</span>
+            <span className="brand-subtitle topbar-role-subtitle">
+              {currentHandler.role}
+            </span>
           </div>
         ) : null}
 

@@ -20,6 +20,11 @@ const STAGE_STEPS = [
   { id: "completed", label: "Done" },
 ] as const;
 
+function formatRoundStatus(status: string): string {
+  if (status === "waiting_approval") return "Awaiting approval";
+  return status.charAt(0).toUpperCase() + status.slice(1).replace("_", " ");
+}
+
 function roundStatusVariant(status: string): BadgeVariant {
   if (status === "completed") return "emerald";
   if (status === "running") return "cyan";
@@ -57,7 +62,7 @@ function RoundStagesAndSpend({
   const currentIdx = stageIndex(round.stage);
 
   return (
-    <>
+    <div className="detail-stack">
       <ol className="stage-stepper" aria-label="Round stages">
         {STAGE_STEPS.map((step, idx) => {
           let stateClass = "stage-pending";
@@ -98,7 +103,7 @@ function RoundStagesAndSpend({
           />
         </div>
       </div>
-    </>
+    </div>
   );
 }
 
@@ -147,14 +152,14 @@ export function ActiveRoundProgressCard({
         <div className="inline-actions">
           {round ? (
             <SemanticBadge
-              label={round.status.replace("_", " ")}
+              label={formatRoundStatus(round.status)}
               variant={roundStatusVariant(round.status)}
             />
           ) : null}
           {showStop ? (
             <button
               type="button"
-              className="btn-danger"
+              className="btn-rose"
               disabled={isBusy}
               onClick={() => {
                 setConfirmStop(true);
@@ -252,72 +257,74 @@ export function PendingProposalCard({
         <SemanticBadge label="Awaiting Approval" variant="amber" />
       </div>
 
-      <div className="proposal-reason-box">
-        <span className="meta-label">Improver Rationale</span>
-        <p>{proposal.reason}</p>
-      </div>
+      <div className="detail-stack">
+        <div className="proposal-reason-box">
+          <span className="meta-label">Improver Rationale</span>
+          <p>{proposal.reason}</p>
+        </div>
 
-      {isConfig ? <ConfigMetaStrip proposal={proposal} /> : null}
+        {isConfig ? <ConfigMetaStrip proposal={proposal} /> : null}
 
-      <DiffView
-        diff={proposal.diff}
-        title={
-          isConfig
-            ? `Active v${String(round.base_version)} -> Proposed Candidate`
-            : `Recipe v${String(round.recipe_version)} -> Proposed Recipe`
-        }
-      />
+        <DiffView
+          diff={proposal.diff}
+          title={
+            isConfig
+              ? `Active v${String(round.base_version)} → Proposed Candidate`
+              : `Recipe v${String(round.recipe_version)} → Proposed Recipe`
+          }
+        />
 
-      {canManage ? (
-        <div className="proposal-actions-grid">
-          <div className="proposal-approve-box">
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={isBusy}
-              onClick={() => {
-                setConfirmApprove(true);
-              }}
-            >
-              Approve Proposal
-            </button>
-          </div>
-          <div className="proposal-reject-box">
-            <label htmlFor="proposal-reject-reason" className="meta-label">
-              Reject with feedback (sent directly to the Improver)
-            </label>
-            <div className="inline-actions">
-              <input
-                id="proposal-reject-reason"
-                type="text"
-                className="text-input"
-                placeholder="Explain why this change should be revised..."
-                value={rejectReason}
-                disabled={isBusy}
-                onChange={(e) => {
-                  setRejectReason(e.target.value);
-                }}
-              />
+        {canManage ? (
+          <div className="proposal-actions-grid">
+            <div className="proposal-approve-box">
               <button
                 type="button"
-                className="btn-danger"
-                disabled={isBusy || rejectReason.trim().length === 0}
+                className="btn-primary"
+                disabled={isBusy}
                 onClick={() => {
-                  onReject(round.round_id, rejectReason.trim());
-                  setRejectReason("");
+                  setConfirmApprove(true);
                 }}
               >
-                Reject
+                Approve Proposal
               </button>
             </div>
+            <div className="proposal-reject-box">
+              <label htmlFor="proposal-reject-reason" className="meta-label">
+                Reject with feedback (sent directly to the Improver)
+              </label>
+              <div className="inline-actions">
+                <input
+                  id="proposal-reject-reason"
+                  type="text"
+                  className="text-input"
+                  placeholder="Explain why this change should be revised..."
+                  value={rejectReason}
+                  disabled={isBusy}
+                  onChange={(e) => {
+                    setRejectReason(e.target.value);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn-rose"
+                  disabled={isBusy || rejectReason.trim().length === 0}
+                  onClick={() => {
+                    onReject(round.round_id, rejectReason.trim());
+                    setRejectReason("");
+                  }}
+                >
+                  Reject
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
-      ) : (
-        <p className="accent-callout">
-          Read-only view. Only senior handlers authorized to approve over-limit
-          payouts may approve or reject improver proposals.
-        </p>
-      )}
+        ) : (
+          <p className="accent-callout">
+            Read-only view. Only senior handlers authorized to approve
+            over-limit payouts may approve or reject improver proposals.
+          </p>
+        )}
+      </div>
 
       <ConfirmDialog
         open={confirmApprove}

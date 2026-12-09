@@ -42,7 +42,30 @@ export function useThemePreference() {
   const [themePref, setThemePref] = useState<ThemePreference>(
     readStoredThemePreference,
   );
-  const effectiveTheme = resolveEffectiveTheme(themePref);
+  const [systemDark, setSystemDark] = useState<boolean>(() => {
+    return resolveEffectiveTheme("system") === "dark";
+  });
+  const systemTheme: "light" | "dark" = systemDark ? "dark" : "light";
+  const effectiveTheme: "light" | "dark" =
+    themePref === "system" ? systemTheme : themePref;
+
+  useEffect(() => {
+    if (
+      themePref !== "system" ||
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (event: MediaQueryListEvent) => {
+      setSystemDark(event.matches);
+    };
+    mq.addEventListener("change", onChange);
+    return () => {
+      mq.removeEventListener("change", onChange);
+    };
+  }, [themePref]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = effectiveTheme;

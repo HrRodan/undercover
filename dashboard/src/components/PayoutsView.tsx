@@ -22,8 +22,8 @@ export function PayoutsView({
           <div>
             <h2>Payouts Ledger</h2>
             <p className="brand-subtitle">
-              Database-enforced single-payout log persisted in Supabase
-              (claim_id primary key).
+              Audit log of all straight-through and handler-approved claim
+              payments.
             </p>
           </div>
           <div className="topbar-controls">

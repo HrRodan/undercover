@@ -35,6 +35,11 @@ const DATASET_LABELS: Record<string, string> = {
   even_harder: "Complex Set",
 };
 
+function formatStatusLabel(status: string): string {
+  if (!status) return "Unknown";
+  return status.charAt(0).toUpperCase() + status.slice(1).replace("_", " ");
+}
+
 function evalStatusVariant(status: string): BadgeVariant {
   if (status === "completed") return "emerald";
   if (status === "running") return "cyan";
@@ -370,9 +375,9 @@ export function ScoreboardView({
                     <th scope="col" className="amount-cell">
                       Parallel
                     </th>
-                    <th scope="col">Model / Reasoning</th>
+                    <th scope="col">Model / Effort</th>
                     <th scope="col" className="amount-cell">
-                      Decision Acc.
+                      Dec. Acc.
                     </th>
                     <th scope="col" className="amount-cell">
                       Accuracy
@@ -381,7 +386,7 @@ export function ScoreboardView({
                       Avg Grade
                     </th>
                     <th scope="col" className="amount-cell">
-                      Mistake Cost
+                      Mistake $
                     </th>
                     <th scope="col" className="amount-cell">
                       Straight-Through
@@ -390,7 +395,7 @@ export function ScoreboardView({
                       Cost / Claim
                     </th>
                     <th scope="col" className="amount-cell">
-                      Judge Cost
+                      Judge $
                     </th>
                     <th scope="col" className="amount-cell">
                       Time / Claim
@@ -431,16 +436,16 @@ export function ScoreboardView({
                             ({ev.tiny_only ? "tiny 5" : "25"})
                           </span>
                         </td>
-                        <td>
+                        <td className="nowrap-cell">
                           <SemanticBadge
-                            label={ev.status}
+                            label={formatStatusLabel(ev.status)}
                             variant={evalStatusVariant(ev.status)}
                           />
                         </td>
                         <td className="amount-cell">
                           {String(ev.concurrency)}
                         </td>
-                        <td>
+                        <td className="nowrap-cell">
                           <span className="mono-num">{ev.model_name}</span>{" "}
                           <span className="brand-subtitle">
                             ({ev.reasoning_effort})

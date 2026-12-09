@@ -202,7 +202,9 @@ export function VersionHistoryTable({
                       : "—"}
                   </td>
                   <td>
-                    <div>{v.reason}</div>
+                    <div className="reason-clamp" title={v.reason}>
+                      {v.reason}
+                    </div>
                     <div className="brand-subtitle">
                       {v.proposed_by} · {v.approved_by_name ?? "Unapproved"} ·{" "}
                       {formatTimestamp(v.created_at)}

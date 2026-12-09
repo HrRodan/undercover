@@ -8,7 +8,11 @@ The data behind UnderCover Travel Insurance, a fictional insurer. Everything her
 - `plans.json`: the three plans (Economy, Premium, First) with their limits, waiting periods and deductibles, and the three add-ons.
 - `policies.json`: one policy per trip, with the plan, the add-ons, the purchase date, the trip and the travelers.
 - `customers.json`: contact details and claim history, with the date and a one line summary of each earlier claim. This is personal data.
-- `handlers.json`: the claims handlers.
+- `handlers.json`: the five claims handlers, including `can_approve_over_limit` role permissions (`true` for Dana Whitfield, Lukas Weber, and Elena Kowalski; `false` for Marcus Oyelaran and Priya Raman).
+- `allowed_models.json`: read-only list of OpenRouter models, allowed reasoning efforts, and per-million token prices permitted for the Claim Agent (`openai/gpt-6-luna`, `meta/muse-ember`, `anthropic/claude-haiku-5.5`, `openai/gpt-6.1-terra`).
+- `improvement_settings.json`: seeded defaults for held-out objectives, noise and tolerance thresholds, per-round spending limit ($0.50), improver evaluation concurrency (25), and default Auto Mode rounds (3).
+- `initial_instructions.md`: initial Version 1 system instructions seeded into `config_versions`.
+- `initial_recipe.md`: initial Version 1 Improver Agent recipe seeded into `recipe_versions`.
 - `claims.json`: the claims queue, twenty-five claims. Each has the customer's story, the items claimed and the supporting documents as text.
 
 ## The documents
