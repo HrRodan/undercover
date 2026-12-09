@@ -259,6 +259,9 @@ class AgentRunRecord(Base):
     cohens_kappa: Mapped[float | None] = mapped_column(Float, nullable=True)
     precision_approve: Mapped[float | None] = mapped_column(Float, nullable=True)
     recall_approve: Mapped[float | None] = mapped_column(Float, nullable=True)
+    avg_grade: Mapped[float | None] = mapped_column(Float, nullable=True)
+    graded_count: Mapped[int] = mapped_column(Integer, default=0)
+    judge_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     started_at: Mapped[str] = mapped_column(String(64))
     finished_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
@@ -278,6 +281,7 @@ class AgentRunClaimRecord(Base):
     status: Mapped[str] = mapped_column(String(64), default="waiting")
     decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
     payout: Mapped[float | None] = mapped_column(Float, nullable=True)
+    policy_section: Mapped[str | None] = mapped_column(String(200), nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     model_calls_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -293,10 +297,16 @@ class AgentRunClaimRecord(Base):
     handler_decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
     handler_payout: Mapped[float | None] = mapped_column(Float, nullable=True)
     handler_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    handler_reference: Mapped[str | None] = mapped_column(String(200), nullable=True)
     decision_match: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     is_right: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     mistake_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
     mistake_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    judge_grade: Mapped[float | None] = mapped_column(Float, nullable=True)
+    judge_letter: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    judge_same_grounds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    judge_same_section: Mapped[float | None] = mapped_column(Float, nullable=True)
+    judge_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
 
 
 class ClaimStepRecord(Base):

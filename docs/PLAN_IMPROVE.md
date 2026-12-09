@@ -191,15 +191,15 @@ Adds the reference-guided explanation judge (`backend/judge.py`) using OpenRoute
 Keeping the judge strictly inside `backend/judge.py` guarantees that handler reasons and references for the held-out set never leave the backend process. Passing `server_url` explicitly on every call (as required by the alpha SDK) allows unit and E2E tests to point at `e2e/stub_judge_service.py` without monkeypatching SDK internals. Running up to 10 concurrent judge calls with a 10-second timeout and retries disabled ensures grading 25 claims finishes well inside the 20-second target and the agent's 30-second finish timeout.
 
 #### Success Criteria
-- [ ] Unit tests in `backend/tests/test_judge.py` verify:
+- [x] Unit tests in `backend/tests/test_judge.py` verify:
   - `letter` is always chosen by highest probability (`argmax(probabilities)`), verified with a test case where `score=1.4` (rounds to `C`) yet `B` has the highest probability (`0.45`) -> letter is `"B"`.
   - A claim the agent did not decide (`decision=None`) gets `grade=0.0`, `letter="F"`, `same_grounds=0.0`, `same_section=0.0` without calling the judge endpoint.
   - A claim whose judge call times out or fails is marked ungraded (`judge_grade=None`, `judge_letter=None`) and excluded from `run.avg_grade`; when all claims are ungraded, `run.avg_grade is None`.
   - `judge_cost_usd` is recorded separately from claim agent `total_cost_usd` on `AgentRunRecord`.
   - When `MODEL_NAME` is set in env, the judge is not called and claims show as not graded.
   - `server_url` is read from `OPENROUTER_DECISIONS_URL` and passed on every Decisions call.
-- [ ] Scoreboard UI tests verify `Version`, `Avg Grade`, `Judge Cost`, and per-claim `Grade` (`A/B/C/F` or `Not graded`), `Same Grounds` (`Yes`/`No`), and `Same Section` (`Yes`/`No`) render with right-aligned tabular numbers.
-- [ ] `npm run check` passes completely offline.
+- [x] Scoreboard UI tests verify `Version`, `Avg Grade`, `Judge Cost`, and per-claim `Grade` (`A/B/C/F` or `Not graded`), `Same Grounds` (`Yes`/`No`), and `Same Section` (`Yes`/`No`) render with right-aligned tabular numbers.
+- [x] `npm run check` passes completely offline.
 
 ---
 

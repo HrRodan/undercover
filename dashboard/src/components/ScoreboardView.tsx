@@ -42,6 +42,32 @@ function evalStatusVariant(status: string): BadgeVariant {
   return "rose";
 }
 
+function gradeBadgeVariant(letter: string | null | undefined): BadgeVariant {
+  if (letter === "A" || letter === "B") return "emerald";
+  if (letter === "C") return "amber";
+  if (letter === "F") return "rose";
+  return "indigo";
+}
+
+function formatGradeCell(
+  grade: number | null | undefined,
+  letter: string | null | undefined,
+): { label: string; variant: BadgeVariant } {
+  if (grade === null || grade === undefined) {
+    return { label: "Not graded", variant: "indigo" };
+  }
+  const prefix = letter ? `${letter} · ` : "";
+  return {
+    label: `${prefix}${grade.toFixed(2)}`,
+    variant: gradeBadgeVariant(letter),
+  };
+}
+
+function formatJudgeCheck(prob: number | null | undefined): string {
+  if (prob === null || prob === undefined) return "—";
+  return prob >= 0.5 ? "Yes" : "No";
+}
+
 function mistakeBadge(claim: RunClaimDetail): {
   label: string;
   variant: BadgeVariant;
@@ -188,9 +214,9 @@ function EvaluationClaimsDetail({
           <p className="brand-subtitle mono-num">
             {String(evaluation.claim_count - missCount)}/
             {String(evaluation.claim_count)} exact ·{" "}
-            {formatInt(evaluation.total_tokens)} tokens · Total cost{" "}
-            {formatCostUsd(evaluation.total_cost_usd)} (max{" "}
-            {formatCostUsd(evaluation.max_cost_per_claim_usd)}) · Max claim time{" "}
+            {formatInt(evaluation.total_tokens)} tokens · Agent cost{" "}
+            {formatCostUsd(evaluation.total_cost_usd)} · Judge cost{" "}
+            {formatCostUsd(evaluation.judge_cost_usd ?? 0)} · Max claim time{" "}
             {formatDuration(evaluation.max_claim_duration_seconds)}
           </p>
         </div>
@@ -215,6 +241,9 @@ function EvaluationClaimsDetail({
                 Agent Payout
               </th>
               <th scope="col">Result</th>
+              <th scope="col">Grade</th>
+              <th scope="col">Same Grounds</th>
+              <th scope="col">Same Section</th>
               <th scope="col" className="amount-cell">
                 Mistake Cost
               </th>
@@ -229,6 +258,10 @@ function EvaluationClaimsDetail({
           <tbody>
             {evaluation.claims.map((row) => {
               const badge = mistakeBadge(row);
+              const gradeBadge = formatGradeCell(
+                row.judge_grade,
+                row.judge_letter,
+              );
               const isMiss = row.is_right === false;
               return (
                 <tr
@@ -267,6 +300,14 @@ function EvaluationClaimsDetail({
                       variant={badge.variant}
                     />
                   </td>
+                  <td>
+                    <SemanticBadge
+                      label={gradeBadge.label}
+                      variant={gradeBadge.variant}
+                    />
+                  </td>
+                  <td>{formatJudgeCheck(row.judge_same_grounds)}</td>
+                  <td>{formatJudgeCheck(row.judge_same_section)}</td>
                   <td className="amount-cell">
                     {row.mistake_cost !== null
                       ? formatUsd(row.mistake_cost)
@@ -337,6 +378,9 @@ export function ScoreboardView({
                       Accuracy
                     </th>
                     <th scope="col" className="amount-cell">
+                      Avg Grade
+                    </th>
+                    <th scope="col" className="amount-cell">
                       Mistake Cost
                     </th>
                     <th scope="col" className="amount-cell">
@@ -344,6 +388,9 @@ export function ScoreboardView({
                     </th>
                     <th scope="col" className="amount-cell">
                       Cost / Claim
+                    </th>
+                    <th scope="col" className="amount-cell">
+                      Judge Cost
                     </th>
                     <th scope="col" className="amount-cell">
                       Time / Claim
@@ -406,6 +453,11 @@ export function ScoreboardView({
                           {formatPercent(ev.accuracy)}
                         </td>
                         <td className="amount-cell">
+                          {ev.avg_grade !== null && ev.avg_grade !== undefined
+                            ? `${ev.avg_grade.toFixed(2)} / 3`
+                            : "Not graded"}
+                        </td>
+                        <td className="amount-cell">
                           {ev.cost_of_mistakes !== null
                             ? formatUsd(ev.cost_of_mistakes)
                             : "—"}
@@ -415,6 +467,9 @@ export function ScoreboardView({
                         </td>
                         <td className="amount-cell">
                           {formatCostUsd(ev.avg_cost_per_claim_usd)}
+                        </td>
+                        <td className="amount-cell">
+                          {formatCostUsd(ev.judge_cost_usd ?? 0)}
                         </td>
                         <td className="amount-cell">
                           {formatDuration(ev.avg_claim_duration_seconds)}

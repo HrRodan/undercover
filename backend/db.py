@@ -181,9 +181,25 @@ def _schema_needs_upgrade(engine: Engine) -> bool:
     if not required_tables.issubset(tables):
         return True
     run_cols = {col["name"] for col in inspector.get_columns("agent_runs")}
-    if not {"config_version", "improvement_round_id", "is_round_eval"}.issubset(
-        run_cols
-    ):
+    if not {
+        "config_version",
+        "improvement_round_id",
+        "is_round_eval",
+        "avg_grade",
+        "graded_count",
+        "judge_cost_usd",
+    }.issubset(run_cols):
+        return True
+    run_claim_cols = {col["name"] for col in inspector.get_columns("agent_run_claims")}
+    if not {
+        "policy_section",
+        "handler_reference",
+        "judge_grade",
+        "judge_letter",
+        "judge_same_grounds",
+        "judge_same_section",
+        "judge_cost_usd",
+    }.issubset(run_claim_cols):
         return True
     claim_cols = {col["name"] for col in inspector.get_columns("claims")}
     return not {

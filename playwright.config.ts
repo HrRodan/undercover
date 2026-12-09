@@ -7,6 +7,7 @@ const BASE_ENV: Record<string, string> = Object.fromEntries(
 );
 
 const STUB_AUTH_URL = "http://127.0.0.1:18004";
+const STUB_JUDGE_URL = "http://127.0.0.1:18005";
 const STUB_AGENT_URL = "http://127.0.0.1:18003";
 const E2E_BACKEND_URL = "http://127.0.0.1:18000";
 const STUB_AUTH_KEY = "sb_publishable_e2e_stub_key";
@@ -29,6 +30,11 @@ export default defineConfig({
       reuseExistingServer: false,
     },
     {
+      command: "uv run -m uvicorn e2e.stub_judge_service:app --port 18005",
+      url: `${STUB_JUDGE_URL}/health`,
+      reuseExistingServer: false,
+    },
+    {
       command: "uv run -m uvicorn e2e.stub_agent_service:app --port 18003",
       url: `${STUB_AGENT_URL}/health`,
       reuseExistingServer: false,
@@ -41,6 +47,7 @@ export default defineConfig({
         ...BASE_ENV,
         UNDERCOVER_AGENT: STUB_AGENT_URL,
         VITE_SUPABASE_URL: STUB_AUTH_URL,
+        OPENROUTER_DECISIONS_URL: STUB_JUDGE_URL,
         DATABASE_URL: "",
         LANGFUSE_TRACING_ENABLED: "false",
         UNDERCOVER_DB_PATH: "e2e/test-results/e2e_undercover.db",

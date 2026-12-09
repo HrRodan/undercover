@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend import runs
+from backend import judge, runs
 from backend.models import (
     AgentRunClaimRecord,
     AgentRunRecord,
@@ -218,6 +218,7 @@ def _apply_eval_scores(
         rc.handler_decision = key.decision
         rc.handler_payout = round(float(key.payout), 2)
         rc.handler_reason = key.reason
+        rc.handler_reference = key.reference
         rc.decision_match = d_match
         rc.is_right = is_ok
         rc.mistake_cost = m_cost
@@ -245,13 +246,66 @@ def _apply_eval_scores(
     run.recall_approve = round(_safe_ratio(matched_approves, handler_approves), 4)
 
 
+def _build_judge_inputs(
+    run_claims: list[AgentRunClaimRecord],
+    keys_by_id: dict[str, EvalAnswerKeyRecord],
+) -> list[judge.JudgeClaimInput]:
+    """Construct judge inputs for every evaluation claim with a reference key."""
+    inputs: list[judge.JudgeClaimInput] = []
+    for rc in run_claims:
+        source_id = rc.source_claim_id or rc.claim_id
+        key = keys_by_id.get(source_id)
+        if key is None:
+            continue
+        inputs.append(
+            judge.JudgeClaimInput(
+                claim_id=rc.claim_id,
+                agent_decision=rc.decision,
+                agent_rationale=rc.reason,
+                agent_section=rc.policy_section,
+                handler_decision=key.decision,
+                handler_reason=key.reason,
+                handler_reference=key.reference,
+            )
+        )
+    return inputs
+
+
+def _apply_judge_grades(
+    run: AgentRunRecord,
+    run_claims: list[AgentRunClaimRecord],
+    grades_by_claim: dict[str, judge.JudgeClaimResult],
+) -> None:
+    """Persist per-claim judge grades and run-level avg_grade and judge_cost_usd."""
+    graded_scores: list[float] = []
+    total_judge_cost = 0.0
+    for rc in run_claims:
+        res = grades_by_claim.get(rc.claim_id)
+        if res is None:
+            continue
+        rc.judge_grade = res.grade
+        rc.judge_letter = res.letter
+        rc.judge_same_grounds = res.same_grounds
+        rc.judge_same_section = res.same_section
+        rc.judge_cost_usd = res.cost_usd
+        total_judge_cost += float(res.cost_usd)
+        if res.grade is not None:
+            graded_scores.append(float(res.grade))
+
+    run.graded_count = len(graded_scores)
+    run.avg_grade = (
+        round(sum(graded_scores) / len(graded_scores), 4) if graded_scores else None
+    )
+    run.judge_cost_usd = round(total_judge_cost, 6)
+
+
 def score_evaluation(
     session: Session,
     run_id: str,
     status: str,
     write_lock: threading.RLock,
 ) -> AgentRunDetail:
-    """Finalize an evaluation run and score every copy against eval_answer_keys."""
+    """Finalize an evaluation run, score against keys, and grade explanations."""
     with write_lock:
         run = runs.get_run_or_404(session, run_id)
         if run.kind != "evaluation":
@@ -273,5 +327,20 @@ def score_evaluation(
         )
         keys_by_id = {k.claim_id: k for k in keys}
         _apply_eval_scores(run, run_claims, keys_by_id)
+        judge_inputs = _build_judge_inputs(run_claims, keys_by_id)
+        session.commit()
+
+    grades_by_claim = judge.grade_evaluation_claims(judge_inputs)
+
+    with write_lock:
+        run = runs.get_run_or_404(session, run_id)
+        run_claims = list(
+            session.scalars(
+                select(AgentRunClaimRecord)
+                .where(AgentRunClaimRecord.run_id == run_id)
+                .order_by(AgentRunClaimRecord.id)
+            )
+        )
+        _apply_judge_grades(run, run_claims, grades_by_claim)
         session.commit()
         return runs.build_run_detail(session, run, run_claims)

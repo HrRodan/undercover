@@ -47,6 +47,7 @@ def _run_claim_to_detail(row: AgentRunClaimRecord) -> RunClaimDetail:
         status=row.status,
         decision=row.decision,
         payout=row.payout,
+        policy_section=row.policy_section,
         reason=row.reason,
         attempts=row.attempts,
         model_calls_count=row.model_calls_count,
@@ -62,10 +63,16 @@ def _run_claim_to_detail(row: AgentRunClaimRecord) -> RunClaimDetail:
         handler_decision=row.handler_decision,
         handler_payout=row.handler_payout,
         handler_reason=row.handler_reason,
+        handler_reference=row.handler_reference,
         decision_match=row.decision_match,
         is_right=row.is_right,
         mistake_cost=row.mistake_cost,
         mistake_type=row.mistake_type,
+        judge_grade=row.judge_grade,
+        judge_letter=row.judge_letter,
+        judge_same_grounds=row.judge_same_grounds,
+        judge_same_section=row.judge_same_section,
+        judge_cost_usd=row.judge_cost_usd,
     )
 
 
@@ -113,6 +120,9 @@ def _run_to_summary(row: AgentRunRecord) -> AgentRunSummary:
         cohens_kappa=row.cohens_kappa,
         precision_approve=row.precision_approve,
         recall_approve=row.recall_approve,
+        avg_grade=row.avg_grade,
+        graded_count=int(row.graded_count or 0),
+        judge_cost_usd=float(row.judge_cost_usd or 0.0),
         started_at=row.started_at,
         finished_at=row.finished_at,
     )
@@ -137,6 +147,7 @@ def _sync_single_run_claim(
         rc.status = claim.status
         rc.decision = claim.decision
         rc.payout = claim.payout
+        rc.policy_section = claim.policy_section
         rc.reason = claim.reason
         rc.attempts = claim.attempts
     rc.model_calls_count = len(calls)

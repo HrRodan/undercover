@@ -230,6 +230,9 @@ describe("Swarm Dispatch Panel, Per-Claim Telemetry & Scoreboard", () => {
       expect(screen.getAllByText("EVL-20261207-001").length).toBeGreaterThan(0);
       expect(screen.getByText("Wrongful decline")).toBeTruthy();
       expect(screen.getByText("1 miss")).toBeTruthy();
+      expect(screen.getByText("1.50 / 3")).toBeTruthy();
+      expect(screen.getByText("A · 2.65")).toBeTruthy();
+      expect(screen.getByText("F · 0.35")).toBeTruthy();
       // OverviewMetrics must not duplicate operational KPIs on the Scoreboard tab
       expect(screen.queryByLabelText("Operations Overview")).toBeNull();
     });

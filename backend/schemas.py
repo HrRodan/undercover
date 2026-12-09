@@ -634,6 +634,7 @@ class RunClaimDetail(BaseModel):
     status: str
     decision: str | None
     payout: float | None
+    policy_section: str | None = None
     reason: str | None
     attempts: int
     model_calls_count: int
@@ -649,10 +650,16 @@ class RunClaimDetail(BaseModel):
     handler_decision: str | None
     handler_payout: float | None
     handler_reason: str | None
+    handler_reference: str | None = None
     decision_match: bool | None
     is_right: bool | None
     mistake_cost: float | None
     mistake_type: str | None
+    judge_grade: float | None = None
+    judge_letter: str | None = None
+    judge_same_grounds: float | None = None
+    judge_same_section: float | None = None
+    judge_cost_usd: float = 0.0
 
 
 class AgentRunSummary(BaseModel):
@@ -699,6 +706,9 @@ class AgentRunSummary(BaseModel):
     cohens_kappa: float | None
     precision_approve: float | None
     recall_approve: float | None
+    avg_grade: float | None = None
+    graded_count: int = 0
+    judge_cost_usd: float = 0.0
     started_at: str
     finished_at: str | None
 
