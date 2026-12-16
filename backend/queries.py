@@ -184,31 +184,40 @@ def claim_to_detail(session: Session, row: ClaimRecord) -> ClaimDetail:
             .order_by(ClaimStepRecord.step_number)
         )
     )
-    notes = list(
-        session.scalars(
-            select(ClaimNoteRecord)
-            .where(ClaimNoteRecord.claim_id == row.claim_id)
-            .order_by(ClaimNoteRecord.id)
+    model_call_rows = (
+        list(
+            session.scalars(
+                select(ClaimModelCallRecord)
+                .where(ClaimModelCallRecord.claim_id == row.claim_id)
+                .order_by(ClaimModelCallRecord.id)
+            )
         )
+        if row.model_calls_count > 0
+        else []
     )
-    model_call_rows = list(
-        session.scalars(
-            select(ClaimModelCallRecord)
-            .where(ClaimModelCallRecord.claim_id == row.claim_id)
-            .order_by(ClaimModelCallRecord.id)
+    if row.is_eval_copy:
+        notes: list[ClaimNoteRecord] = []
+        pending_inbox: HandlerInboxItemRecord | None = None
+        payment_row: PaymentRecord | None = None
+    else:
+        notes = list(
+            session.scalars(
+                select(ClaimNoteRecord)
+                .where(ClaimNoteRecord.claim_id == row.claim_id)
+                .order_by(ClaimNoteRecord.id)
+            )
         )
-    )
-    pending_inbox = session.scalar(
-        select(HandlerInboxItemRecord)
-        .where(
-            HandlerInboxItemRecord.claim_id == row.claim_id,
-            HandlerInboxItemRecord.status == "pending",
+        pending_inbox = session.scalar(
+            select(HandlerInboxItemRecord)
+            .where(
+                HandlerInboxItemRecord.claim_id == row.claim_id,
+                HandlerInboxItemRecord.status == "pending",
+            )
+            .order_by(desc(HandlerInboxItemRecord.id))
         )
-        .order_by(desc(HandlerInboxItemRecord.id))
-    )
-    payment_row = session.scalar(
-        select(PaymentRecord).where(PaymentRecord.claim_id == row.claim_id)
-    )
+        payment_row = session.scalar(
+            select(PaymentRecord).where(PaymentRecord.claim_id == row.claim_id)
+        )
     items = [ClaimItem.model_validate(item) for item in json.loads(row.items_json)]
     documents = [
         ClaimDocument.model_validate(doc) for doc in json.loads(row.documents_json)

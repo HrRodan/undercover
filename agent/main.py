@@ -13,6 +13,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from pydantic import SecretStr
 
@@ -266,6 +267,7 @@ class ClaimRunOptions:
     is_eval: bool = False
     config_version: int | None = None
     runtime_config: dict[str, Any] | None = None
+    system_prompt: str | None = None
 
 
 def _current_attempt_number(claim_id: str) -> int:
@@ -302,6 +304,22 @@ def _record_work_segment(
                 "total_tokens": telemetry_ctx.total_tokens,
             },
         )
+
+
+def _resolve_post_invoke_snapshot(
+    claim_id: str, opts: ClaimRunOptions, result: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Build lightweight eval snapshot from graph output or fetch operational claim."""
+    if opts.is_eval and result.get("decision"):
+        return {
+            "claim_id": claim_id,
+            "status": (
+                "waiting_for_sign_off" if result.get("needs_sign_off") else "decided"
+            ),
+            "decision": result.get("decision"),
+            "payout": result.get("payout", 0.0),
+        }
+    return _fetch_claim_snapshot(claim_id)
 
 
 def _classify_error_outcome(exc: Exception) -> str:
@@ -381,9 +399,12 @@ def _invoke_claim_graph(
         runtime_cfg.get("reasoning_effort") or cfg.claim_reasoning_effort or "default"
     )
     eff_version = int(runtime_cfg.get("version") or opts.config_version or 1)
+    attempt_num = (
+        1 if (opts.is_eval and phase == "run") else _current_attempt_number(claim_id)
+    )
     telemetry_ctx = RunTelemetryContext(
         run_id=effective_run_id,
-        attempt_number=_current_attempt_number(claim_id),
+        attempt_number=attempt_num,
         phase=phase,
         model_name=eff_model,
         reasoning_effort=eff_effort,
@@ -391,6 +412,7 @@ def _invoke_claim_graph(
         instructions_override=str(runtime_cfg["instructions"])
         if "instructions" in runtime_cfg
         else None,
+        system_prompt_override=opts.system_prompt,
         is_eval=opts.is_eval,
     )
     graph = build_claim_graph(active_llm, saver, telemetry_ctx=telemetry_ctx)
@@ -448,7 +470,7 @@ def _invoke_claim_graph(
                 started_at,
                 latency,
             )
-            snapshot = _fetch_claim_snapshot(claim_id)
+            snapshot = _resolve_post_invoke_snapshot(claim_id, opts, result)
             reply = _format_reply(claim_id, result, snapshot, interrupt_payload)
             observation.update(
                 output={
@@ -522,22 +544,35 @@ def work_claim_for_run(
 ) -> ClaimRunMetrics:
     """Single harness entry point for the dispatcher to start or resume a claim."""
     base_opts = run_options or ClaimRunOptions()
-    snapshot = _fetch_claim_snapshot(claim_id)
-    effective_thread = str((snapshot or {}).get("thread_id") or claim_id)
-    saver = base_opts.checkpointer or new_checkpointer()
-    base_trace = base_opts.trace_options or ClaimTraceOptions()
-    tags = list(base_trace.tags)
-    kind_tag = "evaluation" if is_eval else "dispatch"
+    effective_is_eval = is_eval or base_opts.is_eval
+    ephemeral_eval_saver = effective_is_eval and base_opts.checkpointer is None
+    if ephemeral_eval_saver:
+        effective_thread = claim_id
+        saver: BaseCheckpointSaver[Any] = InMemorySaver()
+    else:
+        snapshot = _fetch_claim_snapshot(claim_id)
+        effective_thread = str((snapshot or {}).get("thread_id") or claim_id)
+        saver = base_opts.checkpointer or new_checkpointer()
+
+    base_trace = base_opts.trace_options
+    tags = list(base_trace.tags) if base_trace is not None else []
+    kind_tag = "evaluation" if effective_is_eval else "dispatch"
     if kind_tag not in tags:
         tags.append(kind_tag)
     trace_opts = ClaimTraceOptions(
-        session_id=base_trace.session_id,
-        user_id=base_trace.user_id,
+        session_id=base_trace.session_id if base_trace is not None else None,
+        user_id=base_trace.user_id if base_trace is not None else None,
         tags=tags,
-        extra_metadata=dict(base_trace.extra_metadata),
-        is_nested=base_trace.is_nested,
-        flush=True,
-        run_id=run_id if run_id is not None else base_trace.run_id,
+        extra_metadata=dict(base_trace.extra_metadata)
+        if base_trace is not None
+        else {},
+        is_nested=base_trace.is_nested if base_trace is not None else False,
+        flush=base_trace.flush if base_trace is not None else True,
+        run_id=(
+            run_id
+            if run_id is not None
+            else (base_trace.run_id if base_trace is not None else None)
+        ),
     )
     opts = ClaimRunOptions(
         llm=base_opts.llm,
@@ -545,10 +580,16 @@ def work_claim_for_run(
         parent_config=base_opts.parent_config,
         trace_options=trace_opts,
         run_id=trace_opts.run_id,
-        is_eval=is_eval or base_opts.is_eval,
+        is_eval=effective_is_eval,
         config_version=base_opts.config_version,
         runtime_config=base_opts.runtime_config,
+        system_prompt=base_opts.system_prompt,
     )
+    if ephemeral_eval_saver:
+        return _invoke_claim_graph(
+            claim_id, effective_thread, {"claim_id": claim_id}, "run", opts
+        )
+
     graph = build_claim_graph(opts.llm or model(), saver)
     state_cfg: RunnableConfig = {"configurable": {"thread_id": effective_thread}}
     existing = graph.get_state(state_cfg)

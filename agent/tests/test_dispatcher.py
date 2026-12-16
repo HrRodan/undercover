@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from langchain_core.exceptions import ModelRateLimitError, ModelTimeoutError
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 
@@ -359,3 +360,81 @@ def test_langfuse_run_tag_and_positional_cli_arg(
 
     parsed = agent_cli.parse_args(["CLM-1001"])
     assert agent_cli._select_target_claims(parsed) == ["CLM-1001"]
+
+
+def test_eval_dispatch_uses_ephemeral_memory_saver_and_preloads_prompt_once(
+    isolated_backend: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Eval batches use InMemorySaver (no Postgres checkpoints) and 1 prompt fetch."""
+    prompt_fetches = 0
+    orig_fetch = agent_main.fetch_claim_system_prompt
+
+    def spy_fetch(instructions_override: str | None = None) -> str:
+        nonlocal prompt_fetches
+        prompt_fetches += 1
+        return orig_fetch(instructions_override)
+
+    def fail_new_checkpointer() -> Any:
+        raise AssertionError("Eval claims must not open PostgresSaver checkpointers")
+
+    flushes = 0
+
+    def spy_flush() -> None:
+        nonlocal flushes
+        flushes += 1
+
+    monkeypatch.setattr(agent_main, "fetch_claim_system_prompt", spy_fetch)
+    monkeypatch.setattr(agent_main, "new_checkpointer", fail_new_checkpointer)
+    monkeypatch.setattr(agent_main, "flush_traces", spy_flush)
+    monkeypatch.setattr(dispatcher, "flush_traces", spy_flush)
+
+    prep = isolated_backend.post(
+        "/api/evaluations/prepare",
+        json={
+            "run_id": "EVL-FAST-001",
+            "dataset": "eval",
+            "tiny_only": True,
+            "concurrency": 3,
+            "config_version": 1,
+            "improvement_round_id": None,
+            "is_round_eval": False,
+            "model_name": "stub-model",
+            "reasoning_effort": "low",
+        },
+    )
+    assert prep.status_code == 200
+    claim_ids = prep.json()["claim_ids"][:3]
+
+    class _ThreadSafeDeclineModel(StubModel):
+        """Thread-safe stub returning agent reply then JSON decision per claim."""
+
+        def _generate(
+            self,
+            messages: list[Any],
+            stop: list[str] | None = None,
+            run_manager: Any = None,
+            **kwargs: Any,
+        ) -> Any:
+            _ = (stop, run_manager, kwargs)
+            msg = (
+                _decision_msg("decline", 0.0, "Excluded.")
+                if len(messages) > 2
+                else AIMessage(content="Declined.")
+            )
+            return ChatResult(generations=[ChatGeneration(message=msg)])
+
+    llm = _ThreadSafeDeclineModel(messages=iter([]))
+    results = dispatcher.dispatch_claims(
+        dispatcher.DispatchOptions(
+            concurrency=3,
+            run_id="EVL-FAST-001",
+            is_eval=True,
+            claim_ids=claim_ids,
+            llm=llm,
+            checkpointer=None,
+        )
+    )
+    assert len(results) == 3
+    assert all(r["outcome"] == "completed" for r in results)
+    assert prompt_fetches == 1
+    assert flushes == 1

@@ -46,6 +46,7 @@ class RunTelemetryContext:
     reasoning_effort: str = "default"
     config_version: int = 1
     instructions_override: str | None = None
+    system_prompt_override: str | None = None
     is_eval: bool = False
     model_calls_count: int = 0
     tool_calls_count: int = 0
@@ -616,15 +617,22 @@ class _ModelNodes:
         return "tools"
 
 
-def _make_load_context_node(instructions_override: str | None) -> Any:
-    """Build a load_context node bound to optional versioned instructions."""
+def _make_load_context_node(
+    instructions_override: str | None,
+    system_prompt_override: str | None = None,
+) -> Any:
+    """Build a load_context node bound to optional preloaded prompt or instructions."""
 
     def _node(state: ClaimState) -> dict[str, Any]:
         check_cancelled()
         if state.get("messages") and state.get("system_prompt"):
             return {}
         claim_id = state["claim_id"]
-        system_prompt = fetch_claim_system_prompt(instructions_override)
+        system_prompt = (
+            system_prompt_override
+            if system_prompt_override is not None
+            else fetch_claim_system_prompt(instructions_override)
+        )
         user_prompt, claim_items = _build_initial_context(claim_id)
         check_cancelled()
         return {
@@ -652,7 +660,11 @@ def build_claim_graph(
     )
     builder = StateGraph(ClaimState)
     builder.add_node(
-        "load_context", _make_load_context_node(active_ctx.instructions_override)
+        "load_context",
+        _make_load_context_node(
+            active_ctx.instructions_override,
+            active_ctx.system_prompt_override,
+        ),
     )
     builder.add_node("agent", model_nodes.agent)
     builder.add_node("tools", tools_node)

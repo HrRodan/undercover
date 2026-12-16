@@ -1,7 +1,8 @@
 """Per-claim and aggregated telemetry persistence for the UnderCover backend."""
 
-import threading
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -156,11 +157,23 @@ def record_model_call(
     session: Session,
     claim_id: str,
     payload: RecordModelCallRequest,
-    write_lock: threading.RLock,
+    write_lock: AbstractContextManager[Any],
 ) -> ClaimModelCallDetail:
     """Persist one LLM call telemetry row and refresh the claim's aggregated metrics."""
     with write_lock:
         claim = get_claim_or_404(session, claim_id)
+        prior_calls = (
+            list(
+                session.scalars(
+                    select(ClaimModelCallRecord)
+                    .where(ClaimModelCallRecord.claim_id == claim_id)
+                    .order_by(ClaimModelCallRecord.id)
+                )
+            )
+            if claim.model_calls_count > 0
+            else []
+        )
+        now = _utc_now()
         row = ClaimModelCallRecord(
             claim_id=claim_id,
             run_id=payload.run_id,
@@ -176,26 +189,48 @@ def record_model_call(
             total_tokens=max(0, int(payload.total_tokens)),
             cost_usd=round(max(0.0, float(payload.cost_usd)), 6),
             duration_seconds=round(max(0.0, float(payload.duration_seconds)), 3),
-            created_at=_utc_now(),
+            created_at=now,
         )
         session.add(row)
         session.flush()
-        recompute_claim_tracking(session, claim)
-        claim.updated_at = _utc_now()
+        prev_call_dur = sum(float(c.duration_seconds) for c in prior_calls)
+        all_calls = [*prior_calls, row]
+        _apply_call_aggregates(claim, all_calls)
+        if (
+            claim.started_at is None
+            or claim.work_duration_seconds <= prev_call_dur + 1e-6
+        ):
+            claim.work_duration_seconds = round(
+                sum(float(c.duration_seconds) for c in all_calls), 3
+            )
+            claim.started_at = claim.started_at or all_calls[0].created_at
+            claim.finished_at = all_calls[-1].created_at
+        claim.updated_at = now
+        detail = model_call_to_detail(row)
         session.commit()
-        session.refresh(row)
-        return model_call_to_detail(row)
+        return detail
 
 
 def record_work_segment(
     session: Session,
     claim_id: str,
     payload: RecordWorkSegmentRequest,
-    write_lock: threading.RLock,
+    write_lock: AbstractContextManager[Any],
 ) -> ClaimWorkSegmentDetail:
     """Persist an active work segment (excluding human wait) and refresh claim stats."""
     with write_lock:
         claim = get_claim_or_404(session, claim_id)
+        prior_segments = (
+            []
+            if claim.is_eval_copy
+            else list(
+                session.scalars(
+                    select(ClaimWorkSegmentRecord)
+                    .where(ClaimWorkSegmentRecord.claim_id == claim_id)
+                    .order_by(ClaimWorkSegmentRecord.id)
+                )
+            )
+        )
         row = ClaimWorkSegmentRecord(
             claim_id=claim_id,
             run_id=payload.run_id,
@@ -212,11 +247,11 @@ def record_work_segment(
         )
         session.add(row)
         session.flush()
-        recompute_claim_tracking(session, claim)
+        _apply_segment_aggregates(claim, [*prior_segments, row])
         claim.updated_at = _utc_now()
+        detail = work_segment_to_detail(row)
         session.commit()
-        session.refresh(row)
-        return work_segment_to_detail(row)
+        return detail
 
 
 def list_claim_model_calls(

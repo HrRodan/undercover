@@ -23,6 +23,7 @@ from agent.cancellation import (
 )
 from agent.checkpointer import delete_thread
 from agent.tools import get_backend_client, log_step
+from agent.tracing import flush_traces
 
 MAX_SWARM_CONCURRENCY = 25
 DEFAULT_RETRY_MAX_ATTEMPTS = 3
@@ -154,17 +155,29 @@ class _SwarmPass:
         self._lock = threading.Lock()
         self.collected: list[dict[str, Any]] = []
         self._handled_transient: set[str] = set()
+        runtime_cfg = options.runtime_config
+        if runtime_cfg is None:
+            with suppress(Exception):
+                runtime_cfg = agent_main.fetch_runtime_config(options.config_version)
+        preloaded_prompt: str | None = None
+        with suppress(Exception):
+            instr_override = (
+                str(runtime_cfg["instructions"])
+                if runtime_cfg is not None and "instructions" in runtime_cfg
+                else None
+            )
+            preloaded_prompt = agent_main.fetch_claim_system_prompt(instr_override)
         self._run_opts = agent_main.ClaimRunOptions(
             llm=options.llm,
             checkpointer=options.checkpointer,
             run_id=options.run_id,
             is_eval=options.is_eval,
             config_version=options.config_version,
-            runtime_config=options.runtime_config,
-            trace_options=(
-                agent_main.ClaimTraceOptions(tags=list(options.extra_tags))
-                if options.extra_tags
-                else None
+            runtime_config=runtime_cfg,
+            system_prompt=preloaded_prompt,
+            trace_options=agent_main.ClaimTraceOptions(
+                tags=list(options.extra_tags),
+                flush=False,
             ),
         )
 
@@ -328,19 +341,22 @@ def _run_dispatcher_pass(
 def dispatch_claims(options: DispatchOptions | None = None) -> list[dict[str, Any]]:
     """Run the no-LLM swarm dispatcher, retrying first-time failed claims once."""
     opts = options or DispatchOptions()
-    first_pass = _run_dispatcher_pass(opts, opts.claim_ids)
-    retry_ids = [
-        str(item["claim_id"])
-        for item in first_pass
-        if item.get("outcome") == "retry_waiting"
-    ]
-    if not retry_ids:
-        return first_pass
-    if opts.cancel_token is not None and opts.cancel_token.is_cancelled():
-        return first_pass
+    try:
+        first_pass = _run_dispatcher_pass(opts, opts.claim_ids)
+        retry_ids = [
+            str(item["claim_id"])
+            for item in first_pass
+            if item.get("outcome") == "retry_waiting"
+        ]
+        if not retry_ids:
+            return first_pass
+        if opts.cancel_token is not None and opts.cancel_token.is_cancelled():
+            return first_pass
 
-    second_pass = _run_dispatcher_pass(opts, retry_ids)
-    final_by_id = {str(item["claim_id"]): item for item in first_pass}
-    for item in second_pass:
-        final_by_id[str(item["claim_id"])] = item
-    return list(final_by_id.values())
+        second_pass = _run_dispatcher_pass(opts, retry_ids)
+        final_by_id = {str(item["claim_id"]): item for item in first_pass}
+        for item in second_pass:
+            final_by_id[str(item["claim_id"])] = item
+        return list(final_by_id.values())
+    finally:
+        flush_traces()

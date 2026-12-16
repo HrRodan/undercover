@@ -286,11 +286,10 @@ def _run_one_round_eval(
         elif should_stop():
             eval_status = "stopped"
     finally:
-        if copy_ids:
-            saver = deps.claim_checkpointer or new_checkpointer()
+        if copy_ids and deps.claim_checkpointer is not None:
             for cid in copy_ids:
                 with suppress(Exception):
-                    delete_thread(cid, checkpointer=saver)
+                    delete_thread(cid, checkpointer=deps.claim_checkpointer)
         scored = improver_api.score_round_evaluation(eval_run_id, eval_status)
     return eval_status, scored
 

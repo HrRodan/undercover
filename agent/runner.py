@@ -444,11 +444,10 @@ class ClaimAgentRunner:
         except Exception:
             final_status = "stopped" if token.is_cancelled() else "failed"
         finally:
-            if copy_ids:
-                saver = self._claim_saver()
+            if copy_ids and self._checkpointer is not None:
                 for cid in copy_ids:
                     with suppress(Exception):
-                        delete_thread(cid, checkpointer=saver)
+                        delete_thread(cid, checkpointer=self._checkpointer)
             self._score_backend_evaluation(run_id, final_status)
             with self._lock:
                 if self._active_run_id == run_id:

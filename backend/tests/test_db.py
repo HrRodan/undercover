@@ -226,3 +226,32 @@ def test_schemas_validation() -> None:
 
     sign_off_req = schemas.SignOffRequest(note="Verified bill")
     assert sign_off_req.note == "Verified bill"
+
+
+def test_claim_write_lock_serializes_sqlite_and_allows_concurrent_postgres(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLite uses _WRITE_LOCK; PostgreSQL uses a no-op lock for 4-conn concurrency."""
+    monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "lock_test.db"))
+    gen = db.get_session()
+    session = next(gen)
+    try:
+        assert session.expire_on_commit is False
+        assert db._claim_write_lock(session) is db._WRITE_LOCK  # noqa: SLF001
+
+        class _FakePgSession:
+            def get_bind(self) -> object:
+                class _Dialect:
+                    name = "postgresql"
+
+                class _Bind:
+                    dialect = _Dialect()
+
+                return _Bind()
+
+        pg_lock = db._claim_write_lock(_FakePgSession())  # type: ignore[arg-type]  # noqa: SLF001
+        assert pg_lock is not db._WRITE_LOCK  # noqa: SLF001
+        with pg_lock:
+            pass
+    finally:
+        gen.close()

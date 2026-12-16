@@ -2,13 +2,23 @@
 
 import json
 import threading
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import Connection, Engine, create_engine, delete, inspect, select, text
+from sqlalchemy import (
+    Connection,
+    Engine,
+    create_engine,
+    delete,
+    func,
+    inspect,
+    select,
+    text,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -276,11 +286,25 @@ def init_db(engine: Engine | None = None) -> None:
         _INITIALIZED_ENGINES.add(target_engine)
 
 
+def _claim_write_lock(session: Session) -> AbstractContextManager[Any]:
+    """Serialize per-claim writes on SQLite only; PostgreSQL uses native MVCC."""
+    if session.get_bind().dialect.name == "sqlite":
+        return _WRITE_LOCK
+    return nullcontext()
+
+
+@contextmanager
+def _claim_write_guard(session: Session) -> Iterator[None]:
+    """Context manager serializing per-claim writes on SQLite only."""
+    with _claim_write_lock(session):
+        yield
+
+
 def get_session() -> Generator[Session, None, None]:
     """Yield a SQLAlchemy session with initialized schema and seed data."""
     engine = get_engine()
     init_db(engine)
-    with Session(engine) as session:
+    with Session(engine, expire_on_commit=False) as session:
         yield session
 
 
@@ -299,17 +323,15 @@ def reset_db(engine: Engine | None = None) -> None:
 
 def _append_step(session: Session, claim_id: str, message: str) -> None:
     """Append a numbered progress step for a claim within an open transaction."""
-    existing_steps = list(
-        session.scalars(
-            select(ClaimStepRecord)
-            .where(ClaimStepRecord.claim_id == claim_id)
-            .order_by(ClaimStepRecord.step_number)
+    max_num = session.scalar(
+        select(func.max(ClaimStepRecord.step_number)).where(
+            ClaimStepRecord.claim_id == claim_id
         )
     )
     session.add(
         ClaimStepRecord(
             claim_id=claim_id,
-            step_number=len(existing_steps) + 1,
+            step_number=int(max_num or 0) + 1,
             message=message,
             created_at=_utc_now(),
         )
@@ -466,7 +488,7 @@ def record_claim_section_read(
         "Policy Wording" if section.doc_name == "policy_wording" else "Claims Manual"
     )
     entry = f"{label_prefix} — {section.title}"
-    with _WRITE_LOCK:
+    with _claim_write_guard(session):
         claim = get_claim_or_404(session, claim_id)
         existing_read: list[str] = json.loads(claim.sections_read_json or "[]")
         if entry not in existing_read:
@@ -525,14 +547,18 @@ def record_claim_model_call(
     session: Session, claim_id: str, payload: RecordModelCallRequest
 ) -> ClaimModelCallDetail:
     """Record one LLM call's usage and cost and update per-claim aggregates."""
-    return telemetry.record_model_call(session, claim_id, payload, _WRITE_LOCK)
+    return telemetry.record_model_call(
+        session, claim_id, payload, _claim_write_lock(session)
+    )
 
 
 def record_claim_work_segment(
     session: Session, claim_id: str, payload: RecordWorkSegmentRequest
 ) -> ClaimWorkSegmentDetail:
     """Record one active work segment (excluding human wait) on a claim."""
-    return telemetry.record_work_segment(session, claim_id, payload, _WRITE_LOCK)
+    return telemetry.record_work_segment(
+        session, claim_id, payload, _claim_write_lock(session)
+    )
 
 
 def list_claim_model_calls(
@@ -593,21 +619,21 @@ def score_evaluation_run(session: Session, run_id: str, status: str) -> AgentRun
 
 def record_step(session: Session, claim_id: str, message: str) -> ClaimDetail:
     """Append a step to a claim and mark waiting claims as in_progress."""
-    with _WRITE_LOCK:
+    with _claim_write_guard(session):
         claim = get_claim_or_404(session, claim_id)
         if claim.status == "waiting":
             claim.status = "in_progress"
         _append_step(session, claim_id, message)
         claim.updated_at = _utc_now()
         session.commit()
-        return claim_to_detail(session, claim)
+    return claim_to_detail(session, claim)
 
 
 def record_decision(
     session: Session, claim_id: str, payload: DecisionRequest
 ) -> tuple[ClaimDetail, bool]:
     """Record a decision idempotently and return (claim_detail, needs_sign_off)."""
-    with _WRITE_LOCK:
+    with _claim_write_guard(session):
         claim = get_claim_or_404(session, claim_id)
         target_payout = round(
             payload.payout if payload.decision == "approve" else 0.0, 2
@@ -681,9 +707,36 @@ def _insert_payment_idempotent(
 
 def pay_claim_amount(session: Session, claim_id: str, amount: float) -> ClaimDetail:
     """Pay an approved claim once via the payments table (idempotent on repeat)."""
-    with _WRITE_LOCK:
+    with _claim_write_guard(session):
         claim = get_claim_or_404(session, claim_id)
         rounded_amount = round(float(amount), 2)
+        if claim.is_eval_copy:
+            if claim.decision != "approve" or rounded_amount <= 0:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only approved claims with a positive amount can be paid.",
+                )
+            if claim.status == "waiting_for_sign_off":
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Payouts over the approval limit require handler sign-off "
+                        "before payment."
+                    ),
+                )
+            now = _utc_now()
+            claim.payment_status = "paid"
+            claim.amount_paid = rounded_amount
+            claim.status = "decided"
+            claim.updated_at = now
+            _append_step(
+                session,
+                claim_id,
+                f"Simulated evaluation payout of ${rounded_amount:,.2f}",
+            )
+            session.commit()
+            return claim_to_detail(session, claim)
+
         existing_payment = session.scalar(
             select(PaymentRecord).where(PaymentRecord.claim_id == claim_id)
         )
@@ -718,20 +771,6 @@ def pay_claim_amount(session: Session, claim_id: str, amount: float) -> ClaimDet
                     "before payment."
                 ),
             )
-
-        if claim.is_eval_copy:
-            now = _utc_now()
-            claim.payment_status = "paid"
-            claim.amount_paid = rounded_amount
-            claim.status = "decided"
-            claim.updated_at = now
-            _append_step(
-                session,
-                claim_id,
-                f"Simulated evaluation payout of ${rounded_amount:,.2f}",
-            )
-            session.commit()
-            return claim_to_detail(session, claim)
 
         handler_name: str | None = None
         if claim.signed_off_by:
@@ -769,7 +808,7 @@ def pay_claim_amount(session: Session, claim_id: str, amount: float) -> ClaimDet
 
 def fail_claim_attempt(session: Session, claim_id: str, error: str) -> ClaimDetail:
     """Record a failed attempt: 1st resets to waiting, 2nd leaves for handler."""
-    with _WRITE_LOCK:
+    with _claim_write_guard(session):
         claim = get_claim_or_404(session, claim_id)
         if claim.decision is not None and claim.status in (
             "decided",
