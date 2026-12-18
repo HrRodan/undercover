@@ -133,16 +133,16 @@ Exposes `GET /api/agent/openapi.json` containing exactly the Claim Agent's eight
 
 ### Success Criteria
 
-- [ ] API tests verify `GET /api/agent/openapi.json`:
+- [x] API tests verify `GET /api/agent/openapi.json`:
   - Returns `401` without auth, and `200` with either `X-API-Key` or a handler JWT.
   - Contains **exact** operation IDs: `{"get_claim", "get_policy", "get_claim_history", "search_documents", "read_section", "calculate_payout", "record_decision", "pay_claim"}`.
   - Has no `"servers"` key, no `X-API-Key`/`Authorization` parameter on any operation, one-line descriptions on every operation, and `amount` in `pay_claim`'s request body schema.
-- [ ] API tests verify `POST /api/claims/CLM-1901/pay` with `{"amount": 4800.0}` (on a never-approved claim) returns `403` with the approval limit named in `detail`, while `{"amount": 400.0}` returns `409` (not approved), and that changing the approval limit setting updates the `403` threshold.
-- [ ] API tests verify handler sign-off (`POST /api/claims/{claim_id}/sign-off` and `POST /api/inbox/{item_id}/respond` with `action="approve"`) pays the claim once in `payments`, sets `status="decided"` and `payment_status="paid"`, and succeeds without calling the Agent Service.
-- [ ] Agent tests verify resuming a paused claim in `approval_node` with `action="approve"` finishes cleanly at `__end__` and makes **zero** calls to `POST /api/claims/{claim_id}/pay`.
-- [ ] E2E test `e2e/health.spec.ts` verifies over-limit `/pay` returns `403` and senior handler "Approve & Pay" marks the claim `decided` and creates a single Payouts Ledger entry without a subsequent `/pay` call.
-- [ ] `npm run check` (`check:python`, `check:ts`, `e2e`) passes completely.
-- [ ] Phase 3 changes are committed cleanly.
+- [x] API tests verify `POST /api/claims/CLM-1901/pay` with `{"amount": 4800.0}` (on a never-approved claim) returns `403` with the approval limit named in `detail`, while `{"amount": 400.0}` returns `409` (not approved), and that changing the approval limit setting updates the `403` threshold.
+- [x] API tests verify handler sign-off (`POST /api/claims/{claim_id}/sign-off` and `POST /api/inbox/{item_id}/respond` with `action="approve"`) pays the claim once in `payments`, sets `status="decided"` and `payment_status="paid"`, and succeeds without calling the Agent Service.
+- [x] Agent tests verify resuming a paused claim in `approval_node` with `action="approve"` finishes cleanly at `__end__` and makes **zero** calls to `POST /api/claims/{claim_id}/pay`.
+- [x] E2E test `e2e/health.spec.ts` verifies over-limit `/pay` returns `403` and senior handler "Approve & Pay" marks the claim `decided` and creates a single Payouts Ledger entry without a subsequent `/pay` call.
+- [x] `npm run check` (`check:python`, `check:ts`, `e2e`) passes completely.
+- [x] Phase 3 changes are committed cleanly.
 
 ---
 

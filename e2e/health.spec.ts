@@ -77,7 +77,7 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
     })
     .toBe("waiting");
 
-  // Record an over-limit approval on CLM-1003 + Inbox item; verify direct payment is blocked (409)
+  // Record an over-limit approval on CLM-1003 + Inbox item; verify direct payment is refused (403)
   const overLimitDec = await request.post("/api/claims/CLM-1003/decision", {
     headers: AGENT_API_HEADERS,
     data: {
@@ -96,7 +96,7 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
         data: { amount: 3750 },
       })
     ).status(),
-  ).toBe(409);
+  ).toBe(403);
 
   await request.post("/api/claims/CLM-1003/inbox", {
     headers: AGENT_API_HEADERS,
@@ -147,7 +147,7 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
     page.getByText(/Please confirm the safari lodge letter is acceptable/),
   ).toBeVisible();
 
-  // Approve CLM-1003 with a note -> must reach stub Agent Service /claims/CLM-1003/resume
+  // Approve CLM-1003 with a note -> backend pays directly and marks decided (no agent resume needed)
   await page
     .getByLabel("Handler Note (optional)")
     .fill("Verified Lisbon hospital invoice.");
@@ -155,19 +155,16 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
 
   await expect
     .poll(async () => {
-      const res = await request.get(`${STUB_AGENT_URL}/_calls`);
-      const data = (await res.json()) as { calls: StubCall[] };
-      return data.calls.some(
-        (c) =>
-          c.url === "/claims/CLM-1003/resume" &&
-          c.body !== null &&
-          c.body.handler_id === "HND-04" &&
-          c.body.action === "approve",
-      );
+      const res = await request.get("/api/claims/CLM-1003", { headers });
+      const data = (await res.json()) as {
+        status: string;
+        payment_status: string;
+      };
+      return `${data.status}:${data.payment_status}`;
     })
-    .toBe(true);
+    .toBe("decided:paid");
 
-  // Answer Agent Question on CLM-1005 -> must reach /claims/CLM-1005/resume
+  // Answer Agent Question on CLM-1005 -> still reaches /claims/CLM-1005/resume
   await page
     .getByLabel("Handler Answer")
     .fill("Yes, the lodge letter is valid.");
@@ -184,24 +181,6 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
       );
     })
     .toBe(true);
-
-  // Simulate resumed agent issuing payment twice -> idempotent single row in Payouts Ledger
-  expect(
-    (
-      await request.post("/api/claims/CLM-1003/pay", {
-        headers: AGENT_API_HEADERS,
-        data: { amount: 3750 },
-      })
-    ).status(),
-  ).toBe(200);
-  expect(
-    (
-      await request.post("/api/claims/CLM-1003/pay", {
-        headers: AGENT_API_HEADERS,
-        data: { amount: 3750 },
-      })
-    ).status(),
-  ).toBe(200);
 
   await page.reload();
   await page

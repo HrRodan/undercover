@@ -1,8 +1,10 @@
 """The UnderCover backend REST API."""
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.openapi.utils import get_openapi
+from fastapi.routing import APIRoute
 from sqlalchemy.orm import Session
 
 from agent.tracing import TraceSpec, flush_traces, traced_span
@@ -103,6 +105,18 @@ from backend.schemas import (
 
 app = FastAPI(title="UnderCover")
 _HTTP_ERROR_MIN = 400
+_AGENT_OPENAPI_OPERATIONS = frozenset(
+    {
+        "get_claim",
+        "get_policy",
+        "get_claim_history",
+        "search_documents",
+        "read_section",
+        "calculate_payout",
+        "record_decision",
+        "pay_claim",
+    }
+)
 
 DbSession = Annotated[Session, Depends(db.get_session)]
 
@@ -111,6 +125,24 @@ DbSession = Annotated[Session, Depends(db.get_session)]
 def health() -> dict[str, str]:
     """Check that the backend is running."""
     return {"status": "ok"}
+
+
+@app.get("/api/agent/openapi.json", operation_id="get_agent_openapi")
+def get_agent_openapi(_actor: AgentOrHandler) -> dict[str, Any]:
+    """Return the OpenAPI document containing only the Claim Agent's eight tools."""
+    agent_routes = [
+        route
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        and route.operation_id in _AGENT_OPENAPI_OPERATIONS
+    ]
+    schema = get_openapi(
+        title="UnderCover Claim Agent API",
+        version="1.0.0",
+        routes=agent_routes,
+    )
+    schema.pop("servers", None)
+    return schema
 
 
 @app.get("/api/config", operation_id="get_config")
@@ -179,8 +211,8 @@ def get_policy(
     return db.get_policy_detail(session, policy_id)
 
 
-@app.get("/api/customers/{customer_id}", operation_id="get_customer")
-def get_customer(
+@app.get("/api/customers/{customer_id}", operation_id="get_claim_history")
+def get_claim_history(
     customer_id: str, _actor: AgentOrHandler, session: DbSession
 ) -> CustomerDetail:
     """Return a customer profile and prior claim history."""
@@ -250,8 +282,10 @@ def respond_to_inbox_item(
         claim_detail, inbox_item, resume_payload = db.respond_to_inbox_item(
             session, item_id, payload, handler.handler_id
         )
-        notified = agent_client.notify_resume_claim(
-            claim_detail.claim_id, resume_payload
+        notified = (
+            agent_client.notify_resume_claim(claim_detail.claim_id, resume_payload)
+            if payload.action in ("send_back", "answer_question")
+            else False
         )
         observation.update(
             output={
@@ -298,9 +332,9 @@ def list_document_sections(
 
 @app.get(
     "/api/documents/{doc_name}/sections/{section_id}",
-    operation_id="get_document_section",
+    operation_id="read_section",
 )
-def get_document_section(
+def read_section(
     doc_name: str,
     section_id: str,
     _agent: RequireAgentKey,
@@ -312,9 +346,9 @@ def get_document_section(
 
 @app.post(
     "/api/documents/search",
-    operation_id="search_document_sections",
+    operation_id="search_documents",
 )
-def search_document_sections(
+def search_documents(
     payload: DocumentSearchRequest,
     _agent: RequireAgentKey,
     session: DbSession,
@@ -539,8 +573,8 @@ def calculate_payout(
     )
 
 
-@app.post("/api/claims/{claim_id}/decision", operation_id="decide_claim")
-def decide_claim(
+@app.post("/api/claims/{claim_id}/decision", operation_id="record_decision")
+def record_decision(
     claim_id: str,
     payload: DecisionRequest,
     _agent: RequireAgentKey,
@@ -558,7 +592,7 @@ def pay_claim(
     _agent: RequireAgentKey,
     session: DbSession,
 ) -> ClaimDetail:
-    """Pay an approved claim once if within limit or signed off by a handler."""
+    """Pay an approved claim once when the amount is within the approval limit."""
     return db.pay_claim_amount(session, claim_id, payload.amount)
 
 
@@ -580,7 +614,7 @@ def sign_off_claim(
     handler: CurrentHandler,
     session: DbSession,
 ) -> ClaimDetail:
-    """Record handler sign-off on a held claim and notify the Agent Service."""
+    """Record handler sign-off on a held claim and pay it directly."""
     spec = TraceSpec(
         name=f"handler-sign-off: {claim_id}",
         as_type="span",
@@ -592,16 +626,15 @@ def sign_off_claim(
         input_data={"claim_id": claim_id, "handler_id": handler.handler_id},
     )
     with traced_span(spec) as observation:
-        result, resume_payload = db.sign_off_claim_payout(
+        result, _resume_payload = db.sign_off_claim_payout(
             session, claim_id, handler.handler_id, payload.note
         )
-        notified = agent_client.notify_resume_claim(claim_id, resume_payload)
         observation.update(
             output={
                 "claim_id": result.claim_id,
                 "status": result.status,
                 "signed_off_by": result.signed_off_by,
-                "agent_notified": notified,
+                "payment_status": result.payment_status,
             }
         )
     flush_traces()

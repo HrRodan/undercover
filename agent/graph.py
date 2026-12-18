@@ -418,7 +418,7 @@ def ask_human_node(state: ClaimState) -> dict[str, Any]:
     }
 
 
-def approval_node(state: ClaimState) -> Command[Literal["pay", "agent", "__end__"]]:
+def approval_node(state: ClaimState) -> Command[Literal["agent", "__end__"]]:
     """Pause at interrupt() for over-limit approval with zero side effects before it."""
     claim_id = state["claim_id"]
     payout_amount = float(state.get("payout", 0.0))
@@ -441,7 +441,7 @@ def approval_node(state: ClaimState) -> Command[Literal["pay", "agent", "__end__
 
     if action == "approve":
         return Command(
-            goto="pay",
+            goto="__end__",
             update={
                 "handler_action": "approve",
                 "handler_id": handler_id,

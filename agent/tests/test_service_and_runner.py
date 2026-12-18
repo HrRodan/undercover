@@ -118,6 +118,28 @@ def test_agent_service_endpoints_and_offline_recovery(
                     }
                 )
             ),
+            AIMessage(content="Proposing over-limit $3,750 again."),
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "decision": "approve",
+                        "payout": 3750.0,
+                        "policy_section": "Section 7",
+                        "rationale": "Emergency fracture.",
+                    }
+                )
+            ),
+            AIMessage(content="Revising after handler note."),
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "decision": "approve",
+                        "payout": 800.0,
+                        "policy_section": "Section 7",
+                        "rationale": "Revised payout within limit.",
+                    }
+                )
+            ),
         ]
     }
 
@@ -160,7 +182,7 @@ def test_agent_service_endpoints_and_offline_recovery(
         assert c3["status"] == "waiting_for_sign_off"
         item_id = c3["pending_inbox_item"]["id"]
 
-        # Simulate handler approving while Agent Service was away (not calling /resume)
+        # Handler approving while Agent Service is away pays directly without /recover
         isolated_backend.post(
             f"/api/inbox/{item_id}/respond",
             json={
@@ -169,20 +191,35 @@ def test_agent_service_endpoints_and_offline_recovery(
             },
             headers=auth_headers(DANA_EMAIL),
         )
-        assert isolated_backend.get("/api/claims/CLM-1003").json()["status"] == (
-            "in_progress"
-        )
+        c3_done = isolated_backend.get("/api/claims/CLM-1003").json()
+        assert c3_done["status"] == "decided"
+        assert c3_done["payment_status"] == "paid"
+        assert c3_done["amount_paid"] == 3750.0
 
-        # /recover discovers the resolved inbox item and resumes CLM-1003 -> pays once!
+        # /recover still discovers send_back inbox responses when Agent Service returns
+        svc.post("/claims/CLM-1003/reset")
+        isolated_backend.post(
+            "/api/claims/CLM-1003/reset", headers=auth_headers(DANA_EMAIL)
+        )
+        svc.post("/runs", json={"claim_ids": ["CLM-1003"]})
+        test_runner.wait_all(timeout=10)
+        item_id_2 = isolated_backend.get("/api/claims/CLM-1003").json()[
+            "pending_inbox_item"
+        ]["id"]
+        isolated_backend.post(
+            f"/api/inbox/{item_id_2}/respond",
+            json={"action": "send_back", "note": "Recheck please."},
+            headers=auth_headers(DANA_EMAIL),
+        )
+        assert (
+            isolated_backend.get("/api/claims/CLM-1003").json()["status"]
+            == "in_progress"
+        )
         rec = svc.post("/recover")
         assert rec.status_code == 200
         assert "CLM-1003" in rec.json()["recovered"]
         test_runner.wait_all(timeout=10)
         time.sleep(0.05)
-
-        c3_done = isolated_backend.get("/api/claims/CLM-1003").json()
-        assert c3_done["status"] == "decided"
-        assert c3_done["payment_status"] == "paid"
 
         # Reset endpoints
         assert svc.post("/claims/CLM-1003/reset").status_code == 200

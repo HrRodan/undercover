@@ -134,7 +134,7 @@ def test_over_limit_pause_and_handler_approve_pays_once(
     assert claim_before["pending_inbox_item"] is not None
     assert isolated_backend.get("/api/payments").json() == []
 
-    # Handler approves in Inbox (with note)
+    # Handler approves in Inbox (with note) -> backend pays directly and marks decided
     item_id = claim_before["pending_inbox_item"]["id"]
     resp = isolated_backend.post(
         f"/api/inbox/{item_id}/respond",
@@ -145,21 +145,38 @@ def test_over_limit_pause_and_handler_approve_pays_once(
         headers=auth_headers(DANA_EMAIL),
     )
     assert resp.status_code == 200
-    assert resp.json()["claim"]["status"] == "in_progress"
+    assert resp.json()["claim"]["status"] == "decided"
+    assert resp.json()["claim"]["payment_status"] == "paid"
+    assert resp.json()["claim"]["amount_paid"] == 3750.0
 
-    # Resume graph with handler payload -> runs pay node and pays once
-    resumed = main.resume_claim(
-        "CLM-1003",
-        resume_payload={
-            "action": "approve",
-            "handler_id": "HND-01",
-            "handler_name": "Dana Whitfield",
-            "note": "Checked hospital invoice.",
-        },
-        thread_id="CLM-1003",
-        run_options=main.ClaimRunOptions(llm=llm, checkpointer=saver),
-    )
+    # Resuming the paused graph after sign-off finishes cleanly WITHOUT calling /pay
+    pay_calls: list[str] = []
+    orig_backend = main.backend
+
+    class _TrackingClient(TestClient):
+        def post(self, url: Any, *args: Any, **kwargs: Any) -> Any:
+            if "/pay" in str(url):
+                pay_calls.append(str(url))
+            return super().post(url, *args, **kwargs)
+
+    main.backend = lambda: _TrackingClient(app)
+    try:
+        resumed = main.resume_claim(
+            "CLM-1003",
+            resume_payload={
+                "action": "approve",
+                "handler_id": "HND-01",
+                "handler_name": "Dana Whitfield",
+                "note": "Checked hospital invoice.",
+            },
+            thread_id="CLM-1003",
+            run_options=main.ClaimRunOptions(llm=llm, checkpointer=saver),
+        )
+    finally:
+        main.backend = orig_backend
+
     assert resumed.interrupted is False
+    assert pay_calls == []
     assert resumed.claim is not None
     assert resumed.claim["status"] == "decided"
     assert resumed.claim["payment_status"] == "paid"

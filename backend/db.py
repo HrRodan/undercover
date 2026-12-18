@@ -705,37 +705,52 @@ def _insert_payment_idempotent(
     return bool(getattr(result, "rowcount", 0))
 
 
+def _pay_eval_copy(
+    session: Session, claim: ClaimRecord, rounded_amount: float
+) -> ClaimDetail:
+    """Record a simulated evaluation payout on an isolated eval copy claim."""
+    if claim.decision != "approve" or rounded_amount <= 0:
+        raise HTTPException(
+            status_code=409,
+            detail="Only approved claims with a positive amount can be paid.",
+        )
+    if claim.status == "waiting_for_sign_off":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Payouts over the approval limit require handler sign-off "
+                "before payment."
+            ),
+        )
+    claim.payment_status = "paid"
+    claim.amount_paid = rounded_amount
+    claim.status = "decided"
+    claim.updated_at = _utc_now()
+    _append_step(
+        session,
+        claim.claim_id,
+        f"Simulated evaluation payout of ${rounded_amount:,.2f}",
+    )
+    session.commit()
+    return claim_to_detail(session, claim)
+
+
 def pay_claim_amount(session: Session, claim_id: str, amount: float) -> ClaimDetail:
-    """Pay an approved claim once via the payments table (idempotent on repeat)."""
+    """Pay an approved claim once within the approval limit (403 if over limit)."""
     with _claim_write_guard(session):
-        claim = get_claim_or_404(session, claim_id)
         rounded_amount = round(float(amount), 2)
-        if claim.is_eval_copy:
-            if claim.decision != "approve" or rounded_amount <= 0:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Only approved claims with a positive amount can be paid.",
-                )
-            if claim.status == "waiting_for_sign_off":
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        "Payouts over the approval limit require handler sign-off "
-                        "before payment."
-                    ),
-                )
-            now = _utc_now()
-            claim.payment_status = "paid"
-            claim.amount_paid = rounded_amount
-            claim.status = "decided"
-            claim.updated_at = now
-            _append_step(
-                session,
-                claim_id,
-                f"Simulated evaluation payout of ${rounded_amount:,.2f}",
+        limit = get_approval_limit(session)
+        if rounded_amount > limit:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Payment of ${rounded_amount:,.2f} exceeds the approval limit "
+                    f"of ${limit:,.2f} and requires a handler's sign-off."
+                ),
             )
-            session.commit()
-            return claim_to_detail(session, claim)
+        claim = get_claim_or_404(session, claim_id)
+        if claim.is_eval_copy:
+            return _pay_eval_copy(session, claim, rounded_amount)
 
         existing_payment = session.scalar(
             select(PaymentRecord).where(PaymentRecord.claim_id == claim_id)
@@ -755,15 +770,12 @@ def pay_claim_amount(session: Session, claim_id: str, amount: float) -> ClaimDet
                 ),
             )
 
-        limit = get_approval_limit(session)
         if claim.decision != "approve" or rounded_amount <= 0:
             raise HTTPException(
                 status_code=409,
                 detail="Only approved claims with a positive amount can be paid.",
             )
-        if claim.status == "waiting_for_sign_off" or (
-            rounded_amount > limit and not claim.signed_off_by
-        ):
+        if claim.status == "waiting_for_sign_off":
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -948,15 +960,30 @@ def _apply_inbox_resolution(
     claim.updated_at = now
 
     if payload.action == "approve":
+        payout_amount = round(float(claim.payout or 0.0), 2)
         claim.signed_off_by = handler.handler_id
         claim.signed_off_at = now
-        claim.status = "in_progress"
-        _append_step(
+        inserted = _insert_payment_idempotent(
             session,
-            claim.claim_id,
-            f"Handler {handler.name} ({handler.handler_id}) approved payout"
-            f"{note_suffix}",
+            {
+                "claim_id": claim.claim_id,
+                "amount": payout_amount,
+                "approved_by": handler.handler_id,
+                "approved_by_name": handler.name,
+                "handler_note": note_text or None,
+                "paid_at": now,
+            },
         )
+        claim.payment_status = "paid"
+        claim.amount_paid = payout_amount
+        claim.status = "decided"
+        if inserted:
+            _append_step(
+                session,
+                claim.claim_id,
+                f"Handler {handler.name} ({handler.handler_id}) signed off and "
+                f"issued payout of ${payout_amount:,.2f}{note_suffix}",
+            )
     elif payload.action == "send_back":
         claim.decision = None
         claim.payout = None
@@ -1053,7 +1080,7 @@ def respond_to_inbox_item(
 def sign_off_claim_payout(
     session: Session, claim_id: str, handler_id: str, note: str = ""
 ) -> tuple[ClaimDetail, dict[str, Any]]:
-    """Record handler sign-off on a held claim without issuing payment synchronously."""
+    """Record handler sign-off on a held claim and pay it directly once."""
     with _WRITE_LOCK:
         claim = get_claim_or_404(session, claim_id)
         if claim.is_eval_copy:

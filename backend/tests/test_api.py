@@ -191,11 +191,10 @@ def test_handler_inbox_approval_send_back_decline_and_question(
     assert dec.status_code == 200
     assert dec.json()["needs_sign_off"] is True
 
-    # Direct payment is blocked before handler approval
-    assert (
-        api_client.post("/api/claims/CLM-1003/pay", json={"amount": 3750.0}).status_code
-        == 409
-    )
+    # Direct over-limit payment is refused with 403 naming the limit
+    over_pay = api_client.post("/api/claims/CLM-1003/pay", json={"amount": 3750.0})
+    assert over_pay.status_code == 403
+    assert "$1,000.00" in over_pay.json()["detail"]
 
     inbox_up = api_client.post(
         "/api/claims/CLM-1003/inbox",
@@ -223,7 +222,7 @@ def test_handler_inbox_approval_send_back_decline_and_question(
     )
     assert inbox_up2.json()["id"] == item_id
 
-    # Handler approves with note; backend transitions to in_progress (does NOT pay yet)
+    # Handler approves with note; backend pays directly without needing Agent Service
     resp = api_client.post(
         f"/api/inbox/{item_id}/respond",
         json={
@@ -234,18 +233,15 @@ def test_handler_inbox_approval_send_back_decline_and_question(
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert data["agent_notified"] is True
-    assert data["claim"]["status"] == "in_progress"
-    assert data["claim"]["payment_status"] == "pending_sign_off"
+    assert data["agent_notified"] is False
+    assert data["claim"]["status"] == "decided"
+    assert data["claim"]["payment_status"] == "paid"
+    assert data["claim"]["amount_paid"] == 3750.0
     assert data["claim"]["signed_off_by"] == "HND-04"
     assert data["claim"]["handler_note"] == "Hospital invoice verified."
+    assert data["claim"]["payment"]["approved_by_name"] == "Lukas Weber"
     assert len(data["claim"]["notes"]) == 1
-    assert resumed[-1][0] == "CLM-1003"
-
-    # Now the agent's pay step succeeds
-    paid = api_client.post("/api/claims/CLM-1003/pay", json={"amount": 3750.0})
-    assert paid.status_code == 200
-    assert paid.json()["payment"]["approved_by_name"] == "Lukas Weber"
+    assert resumed == []
 
     # 2. Send back to agent on CLM-1008
     api_client.post(
@@ -450,8 +446,10 @@ def test_sign_off_persists_when_agent_offline_and_404s(
     )
     assert so.status_code == 200
     assert so.json()["signed_off_by"] == "HND-01"
-    assert so.json()["status"] == "in_progress"
-    assert so.json()["payment_status"] == "pending_sign_off"
+    assert so.json()["status"] == "decided"
+    assert so.json()["payment_status"] == "paid"
+    assert so.json()["amount_paid"] == 3750.0
+    assert len(api_client.get("/api/payments").json()) == 1
 
 
 def test_prechecks_trip_timing_handles_cancellation_and_return_delay() -> None:
@@ -516,3 +514,60 @@ def test_stop_all_claims_endpoint_returns_in_progress_to_waiting(
     assert clm2["status"] == "waiting"
     assert any("Stopped by handler" in step["message"] for step in clm2["steps"])
     assert api_client.get("/api/claims/CLM-1001").json()["status"] == "decided"
+
+
+def test_agent_openapi_document_and_over_limit_pay_403(
+    api_client: TestClient,
+) -> None:
+    """Verify /api/agent/openapi.json has exact 8 ops, no servers, and pay 403 first."""
+    unauth = TestClient(app)
+    assert unauth.get("/api/agent/openapi.json").status_code == 401
+    assert (
+        unauth.get(
+            "/api/agent/openapi.json", headers=auth_headers(DANA_EMAIL)
+        ).status_code
+        == 200
+    )
+
+    doc_res = unauth.get("/api/agent/openapi.json", headers=agent_headers())
+    assert doc_res.status_code == 200
+    doc = doc_res.json()
+    assert "servers" not in doc
+
+    op_ids: set[str] = set()
+    pay_op: dict[str, Any] | None = None
+    for methods in doc["paths"].values():
+        for op in methods.values():
+            op_id = op["operationId"]
+            op_ids.add(op_id)
+            desc = op.get("description", "").strip()
+            assert desc
+            assert "\n" not in desc
+            param_names = {p["name"].lower() for p in op.get("parameters", [])}
+            assert "x-api-key" not in param_names
+            assert "authorization" not in param_names
+            if op_id == "pay_claim":
+                pay_op = op
+
+    assert op_ids == {
+        "get_claim",
+        "get_policy",
+        "get_claim_history",
+        "search_documents",
+        "read_section",
+        "calculate_payout",
+        "record_decision",
+        "pay_claim",
+    }
+    assert pay_op is not None
+    pay_schema = doc["components"]["schemas"]["PayRequest"]
+    assert "amount" in pay_schema["properties"]
+
+    # Over-limit payment gets 403 naming the limit BEFORE checking the claim decision
+    over_res = api_client.post("/api/claims/CLM-1901/pay", json={"amount": 4800.0})
+    assert over_res.status_code == 403
+    assert "$1,000.00" in over_res.json()["detail"]
+
+    # Within-limit payment on an unapproved claim still reaches claim validation (409)
+    under_res = api_client.post("/api/claims/CLM-1901/pay", json={"amount": 400.0})
+    assert under_res.status_code == 409
