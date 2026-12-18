@@ -2,15 +2,16 @@
 
 ## Environment & Checks
 
-`uv sync` and `npm install` at the repo root install all dependencies, including the `lefthook` git pre-commit hook. `npm run seed` initializes and seeds Supabase Postgres (in the `undercover` schema when `DATABASE_URL` is in `.env`) or local SQLite. `npm run dev` starts the backend (`:8000`), the parallel Agent Service (`:8002`), and the dashboard (`:5173`) concurrently with `.env` loaded.
+`uv sync` and `npm install` at the repo root install all dependencies, including the `lefthook` git pre-commit hook. `npm run seed` initializes and seeds Supabase Postgres (in the `undercover` schema when `DATABASE_URL` is in `.env`) or local SQLite. `npm run dev` starts the backend (`:8000`), the parallel Agent Service (`:8002`), and the dashboard (`:5173`) concurrently with `.env` loaded. `npm run build` builds the dashboard static bundle into `dashboard/dist` with zero warnings.
 
 `npm run check` runs the full offline verification suite (requiring no `.env`, Supabase, Langfuse, or OpenRouter network access — verified with `.env` moved out of the way):
 
 - **Python (`npm run check:python`)**: `ruff format --check`, `ruff check`, `pyright`, and `pytest` with `>= 80%` coverage across `backend/` and `agent/`
+- **Server dependency isolation (`npm run check:server`)**: verifies `backend.main` imports cleanly with only the `server` dependency group installed in a temporary isolated environment (`uv run --isolated --only-group server ...`) and imports nothing from `agent/`
 - **TypeScript (`npm run check:ts`)**: `prettier --check`, `eslint`, `tsc`, and `vitest` with `>= 80%` coverage in `dashboard/`
 - **End-to-End (`npm run e2e`)**: Playwright tests (`@playwright/test`) in `e2e/` (`e2e/health.spec.ts`, `e2e/swarm.spec.ts`, `e2e/improve.spec.ts`) running against isolated stub services (Auth, Judge, Agent) and SQLite without `.env`
 
-Live model verification (against Supabase Postgres, Supabase Auth, OpenRouter `openai/gpt-6-luna` + `openai/gpt-6.1-terra` + `liquid/d1.3-ultra`, and Langfuse) runs after a clean `npm run seed`: sign in as Dana Whitfield, run two interactive improvement rounds (rejecting the first proposal with feedback, approving subsequent proposals), verify held-out scores, verdicts, Langfuse `round-{round_id}` sessions and `run_id`+`round_id` tags, inspect diffs and manual rollback on Configuration, dispatch at `N=25`, confirm Marcus Oyelaran's `403` and UI restrictions on over-limit payouts/settings/rollback/improvement, sign back in as Dana to approve and pay the held claim, and audit Light/Dark screenshots of all pages.
+Live verification (against Supabase Postgres, Supabase Auth, OpenRouter default models, and Langfuse) runs after a single clean `npm run seed`: verify `401` on agent routes without `X-API-Key`, work `CLM-1001` via CLI (`uv run -m agent CLM-1001`), run a queue dispatch confirming `CLM-1901` is referred by the security check (with step 1 and `Security Check` section shown on the dashboard) while other claims are decided normally, run a tiny-5 `eval` evaluation confirming zero false flags, have Dana Whitfield sign off a held over-limit payout (paid once directly in the backend), verify the backend in Lambda mode (`AWS_LAMBDA_FUNCTION_NAME` + Supabase port `6543`), verify `npm run build` served by standalone `uvicorn backend.main:app` in Playwright, and verify the temporary Linux Python 3.12 Lambda zip is under 50 MB without creating AWS resources.
 
 The pre-commit hook runs format, lint, type, and unit test checks automatically on every commit.
 

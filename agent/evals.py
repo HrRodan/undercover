@@ -225,6 +225,8 @@ class IsolatedEvalBackend:
             "UNDERCOVER_CUSTOMERS_FILE": str(customers_file),
             "UNDERCOVER_INCLUDE_EXTRA_TIERS": "0",
         }
+        if not os.environ.get("UNDERCOVER_API_KEY", "").strip():
+            overrides["UNDERCOVER_API_KEY"] = "eval-isolated-api-key-0123456789abcdef"
         for key, value in overrides.items():
             self._saved_env[key] = os.environ.get(key)
             os.environ[key] = value

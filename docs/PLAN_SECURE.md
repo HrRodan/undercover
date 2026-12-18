@@ -207,9 +207,9 @@ Running the live checks together at the end after a single `npm run seed` follow
 
 ### Success Criteria
 
-- [ ] `docs/SPEC.md`, `docs/TECH_STACK.md`, `docs/PROCESS.md`, `docs/STATUS.md`, and `data/README.md` accurately describe the platform.
-- [ ] `npm run check` passes completely with `.env` temporarily moved out of the way (then restored).
-- [ ] After ONE `npm run seed`:
+- [x] `docs/SPEC.md`, `docs/TECH_STACK.md`, `docs/PROCESS.md`, `docs/STATUS.md`, and `data/README.md` accurately describe the platform.
+- [x] `npm run check` passes completely with `.env` temporarily moved out of the way (then restored).
+- [x] After ONE `npm run seed`:
   - **Step 1 live check:** With `npm run dev` running, Dana Whitfield signs in on the dashboard, `uv run -m agent CLM-1001` works `CLM-1001`, a dispatch works the rest of the queue, and `curl -i http://127.0.0.1:8000/api/claims/CLM-1001/decision` without `X-API-Key` returns `401`.
   - **Step 2 live check:** In that dispatch (on the default model), `CLM-1901` is referred with `payout = 0.0`, `policy_section = "Security Check"`, and the security check's reason (visible on the dashboard with the check result as step 1), other claims are decided as before, and a tiny-5 `eval` evaluation flags `0` of 5 claims. Total live spend is reported.
   - **Step 3 live check:** Dana Whitfield signs off a held over-limit payout on the dashboard and it transitions directly to `decided` and is paid once in the Payouts Ledger.
@@ -217,4 +217,4 @@ Running the live checks together at the end after a single `npm run seed` follow
   - **Step 4 live check (standalone build + Playwright):** After `npm run build` (zero warnings), backend started alone with `uv run --env-file .env -m uvicorn backend.main:app --port 8000` serves the dashboard at `http://127.0.0.1:8000`, where Dana Whitfield signs in and sees the claims via `playwright-cli` with zero console/page errors.
   - **Step 4 live check (Lambda zip size):** Deployment package built in a temporary directory with `uv export --only-group server` + `uv pip install --python-platform x86_64-manylinux2014 --python-version 3.12 --only-binary :all:` + `backend/` + `data/` + `dashboard/dist/` is under 50 MB zipped; exact size is reported and temporary directory is removed.
   - Zero AWS resources are created or modified.
-- [ ] All checkboxes in `docs/PLAN_SECURE.md` are ticked off and Phase 5 is committed cleanly.
+- [x] All checkboxes in `docs/PLAN_SECURE.md` are ticked off and Phase 5 is committed cleanly.
