@@ -26,6 +26,7 @@ from agent.graph import (
     build_claim_graph,
     fetch_claim_system_prompt,
 )
+from agent.screening import PassingScreenerStub
 from agent.tools import (
     CLAIM_GRAPH_TOOLS,
     HTTP_CONFLICT,
@@ -65,6 +66,7 @@ __all__ = [
     "resume_claim",
     "run",
     "run_claim_with_metrics",
+    "screener_model",
     "work_claim_for_run",
 ]
 
@@ -147,6 +149,21 @@ def model(
         base_url=cfg.openrouter_base_url,
         api_key=SecretStr(os.environ.get("OPENROUTER_API_KEY", "missing-key")),
         reasoning_effort=effort,
+        timeout=cfg.model_timeout_seconds,
+        max_retries=cfg.model_max_retries,
+        http_client=http_client,
+        extra_body={"usage": {"include": True}},
+    )
+
+
+def screener_model(http_client: httpx.Client | None = None) -> ChatOpenAI:
+    """Return the fixed OpenRouter model for the prompt-injection security check."""
+    cfg = get_agent_config()
+    return ChatOpenAI(
+        model=cfg.screener_model_name,
+        base_url=cfg.openrouter_base_url,
+        api_key=SecretStr(os.environ.get("OPENROUTER_API_KEY", "missing-key")),
+        reasoning_effort=cfg.screener_reasoning_effort,
         timeout=cfg.model_timeout_seconds,
         max_retries=cfg.model_max_retries,
         http_client=http_client,
@@ -260,6 +277,7 @@ class ClaimRunOptions:
     """Optional runtime overrides for a claim graph invocation or resume."""
 
     llm: BaseChatModel | None = None
+    screener_llm: BaseChatModel | None = None
     checkpointer: BaseCheckpointSaver[Any] | None = None
     parent_config: RunnableConfig | None = None
     trace_options: ClaimTraceOptions | None = None
@@ -331,26 +349,26 @@ def _classify_error_outcome(exc: Exception) -> str:
     return "failed"
 
 
-def _resolve_active_llm(
+def _resolve_active_models(
     opts: ClaimRunOptions,
     timeout_seconds: int,
     runtime_config: dict[str, Any],
-) -> tuple[BaseChatModel, httpx.Client | None]:
-    """Return the LLM and optional managed HTTP client bound to cancel_token."""
+) -> tuple[BaseChatModel, BaseChatModel, httpx.Client | None]:
+    """Return (claim_llm, screener_llm, managed_http_client) bound to cancel_token."""
     if opts.llm is not None:
-        return opts.llm, None
+        active_screener = opts.screener_llm or PassingScreenerStub(messages=iter([]))
+        return opts.llm, active_screener, None
     managed_client = httpx.Client(timeout=timeout_seconds)
     cancel_token = get_cancel_token()
     if cancel_token is not None:
         cancel_token.register_client(managed_client)
-    return (
-        model(
-            reasoning_effort=str(runtime_config.get("reasoning_effort") or "default"),
-            http_client=managed_client,
-            model_name=str(runtime_config.get("model") or ""),
-        ),
-        managed_client,
+    claim_llm = model(
+        reasoning_effort=str(runtime_config.get("reasoning_effort") or "default"),
+        http_client=managed_client,
+        model_name=str(runtime_config.get("model") or ""),
     )
+    active_screener = opts.screener_llm or screener_model(http_client=managed_client)
+    return claim_llm, active_screener, managed_client
 
 
 def _resolve_trace_options(
@@ -390,7 +408,7 @@ def _invoke_claim_graph(
     runtime_cfg = opts.runtime_config or fetch_runtime_config(opts.config_version)
     saver = opts.checkpointer or new_checkpointer()
     cancel_token = get_cancel_token()
-    active_llm, managed_http_client = _resolve_active_llm(
+    active_llm, active_screener, managed_http_client = _resolve_active_models(
         opts, cfg.model_timeout_seconds, runtime_cfg
     )
     effective_trace_opts, effective_run_id = _resolve_trace_options(opts)
@@ -415,7 +433,12 @@ def _invoke_claim_graph(
         system_prompt_override=opts.system_prompt,
         is_eval=opts.is_eval,
     )
-    graph = build_claim_graph(active_llm, saver, telemetry_ctx=telemetry_ctx)
+    graph = build_claim_graph(
+        active_llm,
+        saver,
+        telemetry_ctx=telemetry_ctx,
+        screener_llm=active_screener,
+    )
     trace_spec = _build_trace_spec(
         claim_id, thread_id, phase, effective_trace_opts, runtime_cfg
     )
@@ -576,6 +599,7 @@ def work_claim_for_run(
     )
     opts = ClaimRunOptions(
         llm=base_opts.llm,
+        screener_llm=base_opts.screener_llm,
         checkpointer=saver,
         parent_config=base_opts.parent_config,
         trace_options=trace_opts,
@@ -646,12 +670,13 @@ def run(
     thread_id: str | None = None,
     llm: BaseChatModel | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
+    screener_llm: BaseChatModel | None = None,
 ) -> str:
     """Run the Claim Agent on a single claim and return a concise summary line."""
-    metrics = run_claim_with_metrics(
-        claim_id,
-        thread_id=thread_id,
-        llm=llm,
-        checkpointer=checkpointer,
+    effective_thread = thread_id or claim_id
+    saver = checkpointer or new_checkpointer()
+    opts = ClaimRunOptions(llm=llm, screener_llm=screener_llm, checkpointer=saver)
+    metrics = _invoke_claim_graph(
+        claim_id, effective_thread, {"claim_id": claim_id}, "run", opts
     )
     return metrics.reply

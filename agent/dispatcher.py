@@ -53,6 +53,7 @@ class DispatchOptions:
     claim_ids: list[str] | None = None
     skip_claim_ids: frozenset[str] = field(default_factory=frozenset)
     llm: BaseChatModel | None = None
+    screener_llm: BaseChatModel | None = None
     checkpointer: BaseCheckpointSaver[Any] | None = None
     cancel_token: RunCancellationToken | None = None
     retry_max_attempts: int = DEFAULT_RETRY_MAX_ATTEMPTS
@@ -169,6 +170,7 @@ class _SwarmPass:
             preloaded_prompt = agent_main.fetch_claim_system_prompt(instr_override)
         self._run_opts = agent_main.ClaimRunOptions(
             llm=options.llm,
+            screener_llm=options.screener_llm,
             checkpointer=options.checkpointer,
             run_id=options.run_id,
             is_eval=options.is_eval,

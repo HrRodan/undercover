@@ -191,7 +191,7 @@ function QueueDispatchBar({
             <option value="5">5 claims</option>
             <option value="10">10 claims</option>
             <option value="25">25 claims</option>
-            <option value="75">All open (75)</option>
+            <option value="76">All open (76)</option>
           </select>
         </div>
 
@@ -252,7 +252,7 @@ export function ClaimsQueue({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [tierFilter, setTierFilter] = useState<TierFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [maxClaims, setMaxClaims] = useState<number>(75);
+  const [maxClaims, setMaxClaims] = useState<number>(76);
   const [concurrency, setConcurrency] = useState<number>(3);
 
   const query = searchQuery.trim().toLowerCase();

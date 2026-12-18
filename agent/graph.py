@@ -24,6 +24,11 @@ from pydantic import BaseModel, Field
 
 from agent.cancellation import ClaimCancelledError, check_cancelled, get_cancel_token
 from agent.config import get_agent_config
+from agent.screening import (
+    SECURITY_CHECK_SECTION,
+    PassingScreenerStub,
+    screen_claim_submission,
+)
 from agent.tools import (
     _ACTIVE_CLAIM_ID,
     _ACTIVE_CLAIM_ITEMS,
@@ -63,11 +68,20 @@ def _default_telemetry_context() -> RunTelemetryContext:
     )
 
 
+@dataclass(frozen=True)
+class _ModelCallMeta:
+    """Metadata for persisting one LLM call's usage and cost."""
+
+    claim_id: str
+    node_name: str
+    duration_seconds: float
+    model_name: str | None = None
+    reasoning_effort: str | None = None
+
+
 def _record_llm_call_telemetry(
-    claim_id: str,
-    node_name: str,
+    meta: _ModelCallMeta,
     raw_msg: Any,
-    duration_seconds: float,
     telemetry_ctx: RunTelemetryContext,
 ) -> None:
     """Persist one LLM call's usage and cost to the backend and accumulate stats."""
@@ -79,21 +93,23 @@ def _record_llm_call_telemetry(
     telemetry_ctx.total_tokens += int(usage["total_tokens"])
     with get_backend_client() as client:
         res = client.post(
-            f"/api/claims/{claim_id}/model-calls",
+            f"/api/claims/{meta.claim_id}/model-calls",
             json={
                 "run_id": telemetry_ctx.run_id,
                 "attempt_number": telemetry_ctx.attempt_number,
-                "node_name": node_name,
+                "node_name": meta.node_name,
                 "phase": telemetry_ctx.phase,
-                "model_name": telemetry_ctx.model_name,
-                "reasoning_effort": telemetry_ctx.reasoning_effort,
+                "model_name": meta.model_name or telemetry_ctx.model_name,
+                "reasoning_effort": (
+                    meta.reasoning_effort or telemetry_ctx.reasoning_effort
+                ),
                 "input_tokens": int(usage["input_tokens"]),
                 "output_tokens": int(usage["output_tokens"]),
                 "reasoning_tokens": int(usage["reasoning_tokens"]),
                 "cached_tokens": int(usage["cached_tokens"]),
                 "total_tokens": int(usage["total_tokens"]),
                 "cost_usd": float(usage["cost_usd"]),
-                "duration_seconds": round(max(0.0, duration_seconds), 3),
+                "duration_seconds": round(max(0.0, meta.duration_seconds), 3),
             },
         )
         res.raise_for_status()
@@ -521,7 +537,9 @@ class _ModelNodes:
         if not isinstance(response, AIMessage):
             response = AIMessage(content=str(response))
         _record_llm_call_telemetry(
-            state["claim_id"], "agent", response, duration, self._telemetry_ctx
+            _ModelCallMeta(state["claim_id"], "agent", duration),
+            response,
+            self._telemetry_ctx,
         )
         called = [
             str(call.get("name", ""))
@@ -546,7 +564,9 @@ class _ModelNodes:
         duration = time.perf_counter() - started
         check_cancelled()
         _record_llm_call_telemetry(
-            claim_id, "decide", raw_msg, duration, self._telemetry_ctx
+            _ModelCallMeta(claim_id, "decide", duration),
+            raw_msg,
+            self._telemetry_ctx,
         )
         final_decision = structured.decision
         final_payout = (
@@ -617,6 +637,79 @@ class _ModelNodes:
         return "tools"
 
 
+def _make_screen_claim_node(
+    screener_llm: BaseChatModel,
+    telemetry_ctx: RunTelemetryContext,
+) -> Any:
+    """Build the first-node prompt-injection security check outside versioned config."""
+
+    def _node(state: ClaimState) -> Command[Literal["load_context", "__end__"]]:
+        check_cancelled()
+        claim_id = state["claim_id"]
+        with get_backend_client() as client:
+            claim_res = client.get(f"/api/claims/{claim_id}")
+            claim_res.raise_for_status()
+            claim_data: dict[str, Any] = claim_res.json()
+
+        cfg = get_agent_config()
+        screener_effort = cfg.screener_reasoning_effort or "default"
+
+        def _on_call(raw_msg: Any, duration: float) -> None:
+            _record_llm_call_telemetry(
+                _ModelCallMeta(
+                    claim_id=claim_id,
+                    node_name="screen_claim",
+                    duration_seconds=duration,
+                    model_name=cfg.screener_model_name,
+                    reasoning_effort=screener_effort,
+                ),
+                raw_msg,
+                telemetry_ctx,
+            )
+
+        screening = screen_claim_submission(
+            screener_llm, claim_data, on_model_call=_on_call
+        )
+        check_cancelled()
+        if screening.instructions_found:
+            with get_backend_client() as client:
+                log_step(
+                    client,
+                    f"Security check flagged hidden instructions: {screening.reason}",
+                    claim_id,
+                )
+                dec_res = client.post(
+                    f"/api/claims/{claim_id}/decision",
+                    json={
+                        "decision": "refer",
+                        "payout": 0.0,
+                        "policy_section": SECURITY_CHECK_SECTION,
+                        "reason": screening.reason,
+                    },
+                )
+                dec_res.raise_for_status()
+            return Command(
+                goto="__end__",
+                update={
+                    "decision": "refer",
+                    "payout": 0.0,
+                    "policy_section": SECURITY_CHECK_SECTION,
+                    "rationale": screening.reason,
+                    "needs_sign_off": False,
+                },
+            )
+
+        with get_backend_client() as client:
+            log_step(
+                client,
+                f"Security check passed: {screening.reason}",
+                claim_id,
+            )
+        return Command(goto="load_context", update={})
+
+    return _node
+
+
 def _make_load_context_node(
     instructions_override: str | None,
     system_prompt_override: str | None = None,
@@ -650,15 +743,22 @@ def build_claim_graph(
     llm: BaseChatModel,
     checkpointer: BaseCheckpointSaver[Any],
     telemetry_ctx: RunTelemetryContext | None = None,
+    screener_llm: BaseChatModel | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
     """Compile the hand-written LangGraph StateGraph for one claim."""
     active_ctx = telemetry_ctx or _default_telemetry_context()
+    active_screener = screener_llm or PassingScreenerStub(messages=iter([]))
     model_nodes = _ModelNodes(
         llm,
         max_calls=get_agent_config().max_model_calls,
         telemetry_ctx=active_ctx,
     )
     builder = StateGraph(ClaimState)
+    builder.add_node(
+        "screen_claim",
+        _make_screen_claim_node(active_screener, active_ctx),
+        destinations=("load_context", END),
+    )
     builder.add_node(
         "load_context",
         _make_load_context_node(
@@ -674,7 +774,7 @@ def build_claim_graph(
     builder.add_node("approval", approval_node)
     builder.add_node("pay", pay_node)
 
-    builder.add_edge(START, "load_context")
+    builder.add_edge(START, "screen_claim")
     builder.add_edge("load_context", "agent")
     builder.add_conditional_edges(
         "agent", model_nodes.after_agent, ["tools", "queue_question", "decide"]

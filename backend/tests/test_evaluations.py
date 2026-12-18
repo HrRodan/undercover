@@ -98,9 +98,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 
 def test_eval_tables_seeded_and_isolated_from_queue(client: TestClient) -> None:
-    """Verify all 4 eval datasets seed templates & keys while queue stays 75 claims."""
+    """Verify all 4 eval datasets seed templates & keys while queue has 76 claims."""
     claims = client.get("/api/claims").json()
-    assert len(claims) == 75
+    assert len(claims) == 76
+    assert any(c["claim_id"] == "CLM-1901" for c in claims)
     assert all(not c["is_eval_copy"] for c in claims)
 
     session_gen = db.get_session()
@@ -128,6 +129,22 @@ def test_eval_tables_seeded_and_isolated_from_queue(client: TestClient) -> None:
             assert total == 25
             assert tiny == 5
             assert keys == 25
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(EvalClaimTemplateRecord)
+                .where(EvalClaimTemplateRecord.claim_id == "CLM-1901")
+            )
+            == 0
+        )
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(EvalAnswerKeyRecord)
+                .where(EvalAnswerKeyRecord.claim_id == "CLM-1901")
+            )
+            == 0
+        )
     finally:
         session_gen.close()
 
@@ -157,7 +174,7 @@ def test_evaluation_run_isolation_guardrails_and_checkpoint_cleanup(
 
         # Queue, Handler Inbox, and Payouts Ledger are untouched
         queue_after = client.get("/api/claims").json()
-        assert len(queue_after) == len(queue_before) == 75
+        assert len(queue_after) == len(queue_before) == 76
         assert all(c["status"] == "waiting" for c in queue_after)
         assert client.get("/api/inbox").json() == []
         assert client.get("/api/payments").json() == []

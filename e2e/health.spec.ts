@@ -29,7 +29,7 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
   await expect(
     page.getByRole("heading", { name: "UnderCover", exact: true }),
   ).toBeVisible();
-  await expect(page.getByText("Showing 75 of 75 claims")).toBeVisible();
+  await expect(page.getByText("Showing 76 of 76 claims")).toBeVisible();
   await expect(page.getByText("0 / 25")).toBeVisible();
   await expect(page.getByRole("button", { name: "CLM-1001" })).toBeVisible();
 

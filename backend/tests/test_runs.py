@@ -204,7 +204,7 @@ def test_agent_service_dispatch_lifecycle_summary_and_conflict(
         assert detail["approved_count"] == 2
         assert detail["declined_count"] == 1
         assert detail["waiting_sign_off_count"] == 1
-        assert detail["total_model_calls"] == 6
+        assert detail["total_model_calls"] == 9
         assert detail["total_cost_usd"] == pytest.approx(0.009)
         assert detail["avg_cost_per_claim_usd"] == pytest.approx(0.003)
         assert detail["max_cost_per_claim_usd"] == pytest.approx(0.003)

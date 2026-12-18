@@ -22,7 +22,7 @@ class StartDispatchRequest(BaseModel):
     """Request body starting a swarm dispatch at concurrency N for up to max_claims."""
 
     concurrency: int = Field(ge=1, le=25)
-    max_claims: int = Field(ge=1, le=75)
+    max_claims: int = Field(ge=1, le=100)
 
 
 class StartEvaluationRequest(BaseModel):

@@ -568,7 +568,7 @@ class StartDispatchRequest(BaseModel):
     """Request body for starting a swarm dispatch with concurrency and claim cap."""
 
     concurrency: int = Field(ge=1, le=25)
-    max_claims: int = Field(ge=1, le=75)
+    max_claims: int = Field(ge=1, le=100)
 
 
 class StartRunAcceptedResponse(BaseModel):

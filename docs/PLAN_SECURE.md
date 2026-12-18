@@ -99,16 +99,16 @@ Implements the second-model prompt-injection security check styled after `labs/w
 
 ### Success Criteria
 
-- [ ] Stub-model tests in `agent/tests/test_screening.py` verify:
+- [x] Stub-model tests in `agent/tests/test_screening.py` verify:
   - A flagged claim (`instructions_found=True`) is immediately referred with `payout=0.0`, `policy_section="Security Check"`, and the check's `reason`, logs the check result as step 1, records the screening call's cost in `claim_model_calls`, and makes **zero** calls to the claim agent's model.
   - A clean claim (`instructions_found=False`) logs the check result as step 1, records the screening call's cost, and proceeds to the claim agent's model as before.
   - An unreadable screening response retries up to 3 attempts total (recording each attempt's model call & cost); succeeding on attempt 2/3 works cleanly, and failing all 3 raises without calling the claim agent's model.
   - A screening error or timeout propagates and fails the claim without calling the claim agent's model.
   - Resuming or recovering a checkpointed claim does not re-run `screen_claim`, whereas starting a fresh/reset claim runs `screen_claim` again.
   - `MODEL_NAME` override sets the screener to `MODEL_NAME` with `reasoning_effort=None`, while default uses `openai/gpt-6-luna` at `reasoning_effort="none"`, with `MODEL_NAME` read in one place in `agent/config.py`.
-- [ ] Backend DB and evaluation tests verify `CLM-1901` (with `POL-2901` and `CUS-3901`) is seeded into the operational queue (76 claims total), `data/claims.json` is unchanged, and `CLM-1901` appears in none of the evaluation sets (`eval`, `held_out`, `harder`, `even_harder`).
-- [ ] `npm run check` (`check:python`, `check:ts`, `e2e`) passes completely.
-- [ ] Phase 2 changes are committed cleanly.
+- [x] Backend DB and evaluation tests verify `CLM-1901` (with `POL-2901` and `CUS-3901`) is seeded into the operational queue (76 claims total), `data/claims.json` is unchanged, and `CLM-1901` appears in none of the evaluation sets (`eval`, `held_out`, `harder`, `even_harder`).
+- [x] `npm run check` (`check:python`, `check:ts`, `e2e`) passes completely.
+- [x] Phase 2 changes are committed cleanly.
 
 ---
 

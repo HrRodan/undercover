@@ -91,11 +91,13 @@ class ClaimAgentRunner:
         llm: BaseChatModel | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         improver_llm: BaseChatModel | None = None,
+        screener_llm: BaseChatModel | None = None,
     ) -> None:
         """Initialize the worker pool and per-claim concurrency lock set."""
         cfg = get_agent_config()
         self._max_concurrency = max(1, max_concurrency or cfg.max_concurrency)
         self._llm = llm
+        self._screener_llm = screener_llm
         self._improver_llm = improver_llm
         self._checkpointer = checkpointer
         self._executor = ThreadPoolExecutor(
@@ -180,14 +182,16 @@ class ClaimAgentRunner:
                         delete_thread(thread_id, checkpointer=saver)
                         return f"{claim_id}: stopped"
                     try:
-                        metrics = agent_main.run_claim_with_metrics(
+                        metrics = agent_main.work_claim_for_run(
                             claim_id,
-                            thread_id=thread_id,
-                            llm=self._llm,
-                            checkpointer=saver,
-                            trace_options=agent_main.ClaimTraceOptions(
-                                tags=["service"],
-                                flush=True,
+                            run_options=agent_main.ClaimRunOptions(
+                                llm=self._llm,
+                                screener_llm=self._screener_llm,
+                                checkpointer=saver,
+                                trace_options=agent_main.ClaimTraceOptions(
+                                    tags=["service"],
+                                    flush=True,
+                                ),
                             ),
                         )
                         return metrics.reply
@@ -226,6 +230,7 @@ class ClaimAgentRunner:
                     thread_id=thread_id,
                     run_options=agent_main.ClaimRunOptions(
                         llm=self._llm,
+                        screener_llm=self._screener_llm,
                         checkpointer=saver,
                         trace_options=agent_main.ClaimTraceOptions(
                             tags=["service", "inbox-resume"],
@@ -326,6 +331,7 @@ class ClaimAgentRunner:
                         claim_ids=target_claims,
                         skip_claim_ids=skip_ids,
                         llm=self._llm,
+                        screener_llm=self._screener_llm,
                         checkpointer=self._checkpointer,
                         cancel_token=token,
                         on_claim_start=self._mark_swarm_claim_start,
@@ -348,7 +354,7 @@ class ClaimAgentRunner:
                     self._active_run_thread = None
                 self._active_claims = set(self._cancel_tokens.keys())
 
-    def start_dispatch(self, concurrency: int, max_claims: int = 75) -> dict[str, Any]:
+    def start_dispatch(self, concurrency: int, max_claims: int = 100) -> dict[str, Any]:
         """Start one background swarm dispatch at concurrency N, or raise 409."""
         clamped = max(1, min(dispatcher.MAX_SWARM_CONCURRENCY, int(concurrency)))
         clamped_claims = max(1, int(max_claims))
@@ -431,6 +437,7 @@ class ClaimAgentRunner:
                         is_eval=True,
                         claim_ids=copy_ids,
                         llm=self._llm,
+                        screener_llm=self._screener_llm,
                         checkpointer=self._checkpointer,
                         cancel_token=token,
                         on_claim_start=self._mark_swarm_claim_start,

@@ -62,7 +62,7 @@ def test_postgres_url_and_schema_validation(monkeypatch: pytest.MonkeyPatch) -> 
 def test_seed_counts_and_initial_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify seeding loads 75 claims, 100 policies, 99 customers, and 5 handlers."""
+    """Verify seeding loads 76 claims (incl. CLM-1901), 101 policies, 100 customers."""
     db_file = tmp_path / "test_undercover.db"
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(db_file))
 
@@ -77,14 +77,15 @@ def test_seed_counts_and_initial_state(
         claims = list(
             session.scalars(select(ClaimRecord).order_by(ClaimRecord.queue_order))
         )
-        assert len(claims) == 75
+        assert len(claims) == 76
         assert claims[0].claim_id == "CLM-1001"
         assert claims[0].tier == "standard"
         assert claims[25].claim_id == "CLM-1201"
         assert claims[25].tier == "hard"
         assert claims[50].claim_id == "CLM-1301"
         assert claims[50].tier == "even_harder"
-        assert claims[-1].claim_id == "CLM-1325"
+        assert claims[-1].claim_id == "CLM-1901"
+        assert claims[-1].tier == "standard"
         for claim in claims:
             assert claim.status == "waiting"
             assert claim.payment_status == "unpaid"
@@ -100,8 +101,8 @@ def test_seed_counts_and_initial_state(
             == 0
         )
         assert session.scalar(select(func.count()).select_from(ClaimNoteRecord)) == 0
-        assert session.scalar(select(func.count()).select_from(PolicyRecord)) == 100
-        assert session.scalar(select(func.count()).select_from(CustomerRecord)) == 99
+        assert session.scalar(select(func.count()).select_from(PolicyRecord)) == 101
+        assert session.scalar(select(func.count()).select_from(CustomerRecord)) == 100
         assert session.scalar(select(func.count()).select_from(PlanRecord)) == 3
         assert session.scalar(select(func.count()).select_from(AddOnRecord)) == 3
         assert session.scalar(select(func.count()).select_from(HandlerRecord)) == 5
@@ -158,19 +159,19 @@ def test_init_db_and_seed_cli_are_idempotent(
     db.init_db()
     counts = seed_db.seed_database(reset=True, load_env=False)
     assert counts == {
-        "claims": 75,
-        "policies": 100,
-        "customers": 99,
+        "claims": 76,
+        "policies": 101,
+        "customers": 100,
         "handlers": 5,
     }
     counts_again = seed_db.seed_database(reset=False, load_env=False)
-    assert counts_again["claims"] == 75
+    assert counts_again["claims"] == 76
 
 
-def test_decisions_and_security_files_are_never_read(
+def test_security_claim_seeded_without_decision_and_held_out_isolated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify data/security/ is never read and held-out/answer keys stay isolated."""
+    """Verify CLM-1901 is in the queue, security/decisions.json is never read."""
     db_file = tmp_path / "restricted_check.db"
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(db_file))
 
@@ -187,17 +188,19 @@ def test_decisions_and_security_files_are_never_read(
     db.init_db()
 
     accessed_names = {p.name for p in accessed_paths}
-    accessed_parts = {part for p in accessed_paths for part in p.parts}
-    assert "security" not in accessed_parts
+    assert not any(
+        p.name == "decisions.json" and "security" in p.parts for p in accessed_paths
+    )
     assert "policy_wording.md" in accessed_names
     assert "claims_manual.md" in accessed_names
 
-    # Held-out claims never appear in operational claims
+    # Held-out claims never appear in operational claims; CLM-1901 is in the queue
     session_gen = db.get_session()
     session = next(session_gen)
     try:
         op_ids = {c.claim_id for c in db.list_claims(session)}
-        assert len(op_ids) == 75
+        assert len(op_ids) == 76
+        assert "CLM-1901" in op_ids
         assert not any(cid.startswith("CLM-11") for cid in op_ids)
     finally:
         session_gen.close()

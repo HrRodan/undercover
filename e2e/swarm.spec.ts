@@ -163,10 +163,10 @@ test("starts swarm dispatch with N, starts evaluation with N, and renders Scoreb
   });
   expect(scoreRes.status()).toBe(200);
 
-  // Operational queue must remain untouched at 75 claims
+  // Operational queue must remain untouched at 76 claims
   const claimsRes = await request.get("/api/claims", { headers });
   const operationalClaims = (await claimsRes.json()) as ClaimSummaryRow[];
-  expect(operationalClaims).toHaveLength(75);
+  expect(operationalClaims).toHaveLength(76);
 
   // 4. Reload Scoreboard and verify every measure, misses, and read-only eval copy
   await page.reload();

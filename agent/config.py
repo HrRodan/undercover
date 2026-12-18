@@ -35,6 +35,8 @@ class AgentConfig:
     default_model: str
     claim_model_name: str
     claim_reasoning_effort: str | None
+    screener_model_name: str
+    screener_reasoning_effort: str | None
     improver_model_name: str
     improver_reasoning_effort: str | None
     model_timeout_seconds: int
@@ -119,6 +121,8 @@ def get_agent_config() -> AgentConfig:
             DEFAULT_CLAIM_REASONING_EFFORT,
             claim_override or model_override,
         ),
+        screener_model_name=base_model,
+        screener_reasoning_effort=None if model_override else "none",
         improver_model_name=improver_model,
         improver_reasoning_effort=_resolve_reasoning(
             "IMPROVER_REASONING_EFFORT",

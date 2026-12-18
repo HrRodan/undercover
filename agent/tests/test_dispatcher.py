@@ -333,8 +333,10 @@ def test_langfuse_run_tag_and_positional_cli_arg(
     captured_configs: list[dict[str, Any]] = []
     orig_build = agent_main.build_claim_graph
 
-    def spy_build(llm: Any, saver: Any, telemetry_ctx: Any = None) -> Any:
-        graph: Any = orig_build(llm, saver, telemetry_ctx=telemetry_ctx)
+    def spy_build(
+        llm: Any, saver: Any, telemetry_ctx: Any = None, **kwargs: Any
+    ) -> Any:
+        graph: Any = orig_build(llm, saver, telemetry_ctx=telemetry_ctx, **kwargs)
         orig_invoke = graph.invoke
 
         def wrapped_invoke(

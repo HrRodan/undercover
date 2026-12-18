@@ -51,7 +51,7 @@ def test_read_endpoints_and_config(api_client: TestClient) -> None:
     claims_res = api_client.get("/api/claims")
     assert claims_res.status_code == 200
     claims = claims_res.json()
-    assert len(claims) == 75
+    assert len(claims) == 76
     assert claims[0]["claim_id"] == "CLM-1001"
     assert claims[0]["tier"] == "standard"
     assert claims[0]["status"] == "waiting"
@@ -408,10 +408,10 @@ def test_run_dispatch_granular_reset_and_failures(
     assert f2.json()["status"] == "left_for_handler"
     assert f2.json()["attempts"] == 2
 
-    # Full reset clears all 75 claims
+    # Full reset clears all 76 claims
     reset_all = api_client.post("/api/claims/reset", headers=auth_headers(DANA_EMAIL))
     assert reset_all.status_code == 200
-    assert len(reset_all.json()["claims"]) == 75
+    assert len(reset_all.json()["claims"]) == 76
     assert all(c["status"] == "waiting" for c in reset_all.json()["claims"])
 
 

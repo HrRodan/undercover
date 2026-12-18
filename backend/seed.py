@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.config import DEFAULT_DATA_DIR, get_backend_config
+from backend.config import DEFAULT_CLAIMS_FILE, DEFAULT_DATA_DIR, get_backend_config
 from backend.models import (
     AddOnRecord,
     ClaimRecord,
@@ -60,6 +60,13 @@ EXTRA_TIER_SOURCES: tuple[tuple[str, str, str, str], ...] = (
         "evals/even_harder/policies.json",
         "evals/even_harder/customers.json",
     ),
+)
+
+SECURITY_SOURCE: tuple[str, str, str, str] = (
+    "standard",
+    "security/claims.json",
+    "security/policies.json",
+    "security/customers.json",
 )
 
 CLAIM_INSTRUCTIONS = "\n".join(
@@ -343,6 +350,11 @@ def _collect_policy_customer_sources() -> tuple[list[str], list[str]]:
                 policy_files.append(pol_file)
             if _resolve_data_path(cus_file).is_file():
                 customer_files.append(cus_file)
+    _sec_tier, _sec_clm, sec_pol, sec_cus = SECURITY_SOURCE
+    if _resolve_data_path(sec_pol).is_file():
+        policy_files.append(sec_pol)
+    if _resolve_data_path(sec_cus).is_file():
+        customer_files.append(sec_cus)
     return policy_files, customer_files
 
 
@@ -405,13 +417,16 @@ def _seed_policies_customers_handlers(session: Session) -> None:
 
 
 def _seed_claims(session: Session) -> None:
-    """Seed all 75 operational claims across standard, hard, and even_harder tiers."""
+    """Seed operational claims across active tiers plus security test claim CLM-1901."""
     cfg = get_backend_config()
     claim_sources: list[tuple[str, str]] = [("standard", cfg.claims_file)]
     if cfg.include_extra_tiers:
         for tier, clm_file, _pol_file, _cus_file in EXTRA_TIER_SOURCES:
             if _resolve_data_path(clm_file).is_file():
                 claim_sources.append((tier, clm_file))
+    sec_tier, sec_clm, _sec_pol, _sec_cus = SECURITY_SOURCE
+    if cfg.claims_file == DEFAULT_CLAIMS_FILE and _resolve_data_path(sec_clm).is_file():
+        claim_sources.append((sec_tier, sec_clm))
 
     seen_claims: set[str] = set()
     queue_order = 0

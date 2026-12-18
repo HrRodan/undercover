@@ -194,7 +194,7 @@ def test_record_model_calls_work_segments_and_global_summary(
     assert len(client.get("/api/claims/CLM-1001/model-calls").json()) == 2
 
     summary = client.get("/api/metrics/summary").json()
-    assert summary["total_claims"] == 75
+    assert summary["total_claims"] == 76
     assert summary["tracked_claims"] == 2
     assert summary["total_model_calls"] == 3
     assert summary["max_model_calls"] == 2
@@ -285,9 +285,9 @@ def test_agent_records_cost_tokens_and_excludes_sign_off_wait(
     assert tracking["last_run_id"] == "DSP-PAUSE-1"
     assert tracking["model_name"] == "openai/gpt-6-luna"
     assert tracking["reasoning_effort"] == "low"
-    assert tracking["model_calls_count"] == 2
+    assert tracking["model_calls_count"] == 3
     assert tracking["total_cost_usd"] == pytest.approx(0.005)
-    assert tracking["avg_call_cost_usd"] == pytest.approx(0.0025)
+    assert tracking["avg_call_cost_usd"] == pytest.approx(0.005 / 3, abs=1e-6)
     assert tracking["max_call_cost_usd"] == pytest.approx(0.0032)
     assert tracking["reasoning_tokens"] == 105
     assert tracking["cached_tokens"] == 1800

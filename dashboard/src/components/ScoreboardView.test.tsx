@@ -161,7 +161,7 @@ describe("Swarm Dispatch Panel, Per-Claim Telemetry & Scoreboard", () => {
 
     // Change claims to process to 10 and parallel agents from 3 to 8, then click Start Dispatch
     const maxClaimsSelect = screen.getByLabelText("Claims to process");
-    expect((maxClaimsSelect as HTMLSelectElement).value).toBe("75");
+    expect((maxClaimsSelect as HTMLSelectElement).value).toBe("76");
     fireEvent.change(maxClaimsSelect, { target: { value: "10" } });
 
     const nInput = screen.getByLabelText("Parallel agents for queue dispatch");
