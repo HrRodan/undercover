@@ -7,7 +7,6 @@ from fastapi import HTTPException
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from agent.config import get_agent_config
 from backend.config import get_backend_config
 from backend.models import (
     AddOnRecord,
@@ -52,7 +51,6 @@ from backend.schemas import (
 def get_config_response() -> ConfigResponse:
     """Return the active file, model, database, and concurrency configuration."""
     b_cfg = get_backend_config()
-    a_cfg = get_agent_config()
     return ConfigResponse(
         policy_wording_file=b_cfg.policy_wording_file,
         claims_manual_file=b_cfg.claims_manual_file,
@@ -62,9 +60,9 @@ def get_config_response() -> ConfigResponse:
         plans_file=b_cfg.plans_file,
         handlers_file=b_cfg.handlers_file,
         company_file=b_cfg.company_file,
-        default_model=a_cfg.default_model,
-        claim_model_name=a_cfg.claim_model_name,
-        claim_reasoning_effort=a_cfg.claim_reasoning_effort,
+        default_model=b_cfg.default_model,
+        claim_model_name=b_cfg.claim_model_name,
+        claim_reasoning_effort=b_cfg.claim_reasoning_effort,
         max_concurrency=b_cfg.max_concurrency,
         database_backend="postgres" if b_cfg.database_url else "sqlite",
         agent_service_url=b_cfg.agent_service_url,

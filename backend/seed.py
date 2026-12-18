@@ -530,6 +530,8 @@ _SYNCED_DOC_KEYS: set[tuple[int, str, str]] = set()
 def sync_docs_and_instructions(session: Session, write_lock: threading.RLock) -> None:
     """Keep stored instructions, policy wording, and claims manual synchronized."""
     cfg = get_backend_config()
+    if cfg.is_lambda:
+        return
     sync_key = (id(session.get_bind()), cfg.policy_wording_file, cfg.claims_manual_file)
     if sync_key in _SYNCED_DOC_KEYS:
         return

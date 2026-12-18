@@ -22,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from backend import documents, evaluations, runs, telemetry
 from backend.config import (
@@ -142,18 +143,30 @@ def get_engine() -> Engine:
     """Return a cached SQLAlchemy engine for Postgres (Supabase) or local SQLite."""
     cfg = get_backend_config()
     if cfg.database_url:
-        cache_key = f"{cfg.database_url}|schema={cfg.database_schema}"
+        cache_key = (
+            f"{cfg.database_url}|schema={cfg.database_schema}|lambda={cfg.is_lambda}"
+        )
         with _INIT_LOCK:
             if cache_key not in _ENGINES:
-                _ENGINES[cache_key] = create_engine(
-                    cfg.database_url,
-                    pool_size=cfg.db_pool_size,
-                    max_overflow=0,
-                    pool_recycle=300,
-                    connect_args={
-                        "options": f"-c search_path={cfg.database_schema}",
-                    },
-                )
+                if cfg.is_lambda:
+                    _ENGINES[cache_key] = create_engine(
+                        cfg.database_url,
+                        poolclass=NullPool,
+                        connect_args={
+                            "options": f"-c search_path={cfg.database_schema}",
+                            "prepare_threshold": None,
+                        },
+                    )
+                else:
+                    _ENGINES[cache_key] = create_engine(
+                        cfg.database_url,
+                        pool_size=cfg.db_pool_size,
+                        max_overflow=0,
+                        pool_recycle=300,
+                        connect_args={
+                            "options": f"-c search_path={cfg.database_schema}",
+                        },
+                    )
             return _ENGINES[cache_key]
 
     db_path = cfg.db_path.resolve()
@@ -301,9 +314,11 @@ def _claim_write_guard(session: Session) -> Iterator[None]:
 
 
 def get_session() -> Generator[Session, None, None]:
-    """Yield a SQLAlchemy session with initialized schema and seed data."""
+    """Yield a SQLAlchemy session (initializing schema outside AWS Lambda)."""
+    cfg = get_backend_config()
     engine = get_engine()
-    init_db(engine)
+    if not cfg.is_lambda:
+        init_db(engine)
     with Session(engine, expire_on_commit=False) as session:
         yield session
 

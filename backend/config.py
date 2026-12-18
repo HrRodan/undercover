@@ -7,11 +7,14 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = ROOT_DIR / "data"
+DEFAULT_DASHBOARD_DIST_DIR = ROOT_DIR / "dashboard" / "dist"
 DEFAULT_DB_PATH = ROOT_DIR / "undercover.db"
 DEFAULT_DB_SCHEMA = "undercover"
 DEFAULT_AGENT_SERVICE_URL = "http://127.0.0.1:8002"
 DEFAULT_MAX_CONCURRENCY = 25
 DEFAULT_DB_POOL_SIZE = 4
+DEFAULT_MODEL = "openai/gpt-6-luna"
+DEFAULT_CLAIM_REASONING_EFFORT = "low"
 
 DEFAULT_POLICY_WORDING_FILE = "policy_wording.md"
 DEFAULT_CLAIMS_MANUAL_FILE = "claims_manual.md"
@@ -80,6 +83,11 @@ class BackendConfig:
     judge_model: str
     model_name_override: str | None
     api_key: str
+    is_lambda: bool
+    dashboard_dist_dir: Path
+    default_model: str
+    claim_model_name: str
+    claim_reasoning_effort: str | None
 
 
 def _resolve_database_url() -> str | None:
@@ -100,11 +108,27 @@ def _resolve_include_extra_tiers() -> bool:
     return os.getenv("UNDERCOVER_CLAIMS_FILE") is None
 
 
+def _resolve_claim_reasoning(
+    explicit_model_override: str | None,
+) -> str | None:
+    """Resolve the default Claim Agent reasoning effort without importing agent/."""
+    raw = os.getenv("CLAIM_REASONING_EFFORT")
+    if raw is not None:
+        cleaned = raw.strip().lower()
+        return None if cleaned in ("", "default") else cleaned
+    if explicit_model_override:
+        return None
+    return DEFAULT_CLAIM_REASONING_EFFORT
+
+
 def get_backend_config() -> BackendConfig:
     """Load backend configuration from environment variables with defaults."""
     data_dir = Path(os.getenv("UNDERCOVER_DATA_DIR", str(DEFAULT_DATA_DIR)))
     db_path = Path(os.getenv("UNDERCOVER_DB_PATH", str(DEFAULT_DB_PATH)))
     schema = validate_schema_name(os.getenv("UNDERCOVER_DB_SCHEMA", DEFAULT_DB_SCHEMA))
+    model_override = os.getenv("MODEL_NAME", "").strip() or None
+    claim_override = os.getenv("CLAIM_MODEL_NAME", "").strip() or None
+    base_model = model_override or DEFAULT_MODEL
     return BackendConfig(
         data_dir=data_dir,
         db_path=db_path,
@@ -157,6 +181,15 @@ def get_backend_config() -> BackendConfig:
         .rstrip("/"),
         judge_model=os.getenv("JUDGE_MODEL", DEFAULT_JUDGE_MODEL).strip()
         or DEFAULT_JUDGE_MODEL,
-        model_name_override=(os.getenv("MODEL_NAME", "").strip() or None),
+        model_name_override=model_override,
         api_key=os.getenv("UNDERCOVER_API_KEY", "").strip(),
+        is_lambda=bool(os.getenv("AWS_LAMBDA_FUNCTION_NAME", "").strip()),
+        dashboard_dist_dir=Path(
+            os.getenv("UNDERCOVER_DASHBOARD_DIST", str(DEFAULT_DASHBOARD_DIST_DIR))
+        ),
+        default_model=base_model,
+        claim_model_name=claim_override or base_model,
+        claim_reasoning_effort=_resolve_claim_reasoning(
+            claim_override or model_override
+        ),
     )

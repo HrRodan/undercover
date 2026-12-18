@@ -174,16 +174,16 @@ Makes the backend + dashboard deployable as a single AWS Lambda package behind a
 
 ### Success Criteria
 
-- [ ] `npm run build` builds `dashboard/dist` with zero warnings (both with `.env` present and with `.env` absent using env vars).
-- [ ] Unit tests in `backend/tests/test_lambda.py` verify:
+- [x] `npm run build` builds `dashboard/dist` with zero warnings (both with `.env` present and with `.env` absent using env vars).
+- [x] Unit tests in `backend/tests/test_lambda.py` verify:
   - Calling `backend.main.handler` with a Lambda Function URL v2 event for `GET /api/health` returns HTTP `200` with `{"status": "ok"}` without running the startup hook.
   - With a stand-in `dashboard/dist`, `handler` returns `index.html` for `/` and `/scoreboard`, serves static asset files at their paths, and returns JSON `404` for `/api/does-not-exist`.
   - When `dashboard/dist` does not exist, `/` returns `404` as before.
   - With `AWS_LAMBDA_FUNCTION_NAME` set and a Postgres `DATABASE_URL`, `db.get_engine()` uses SQLAlchemy `NullPool` and psycopg `prepare_threshold=None`, and `get_session()` does not invoke `init_db()`.
   - Backend starts and answers requests when only `DATABASE_URL` (or SQLite in test), `VITE_SUPABASE_URL`, and `UNDERCOVER_API_KEY` are set.
-- [ ] `npm run check:server` passes and leaves `.venv` untouched.
-- [ ] `npm run check` (`check:python`, `check:server`, `check:ts`, `e2e`) passes completely.
-- [ ] Phase 4 changes are committed cleanly.
+- [x] `npm run check:server` passes and leaves `.venv` untouched.
+- [x] `npm run check` (`check:python`, `check:server`, `check:ts`, `e2e`) passes completely.
+- [x] Phase 4 changes are committed cleanly.
 
 ---
 

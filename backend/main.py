@@ -1,13 +1,16 @@
 """The UnderCover backend REST API."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.openapi.utils import get_openapi
+from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute
+from mangum import Mangum
 from sqlalchemy.orm import Session
 
-from agent.tracing import TraceSpec, flush_traces, traced_span
 from backend import (
     agent_client,
     config_versions,
@@ -23,6 +26,7 @@ from backend.auth import (
     RequireAgentKey,
     SeniorHandler,
 )
+from backend.config import get_backend_config
 from backend.schemas import (
     AgentRunDetail,
     AgentRunSummary,
@@ -103,7 +107,16 @@ from backend.schemas import (
     VerdictResponse,
 )
 
-app = FastAPI(title="UnderCover")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Initialize local database schema on startup when running outside AWS Lambda."""
+    if not get_backend_config().is_lambda:
+        db.init_db()
+    yield
+
+
+app = FastAPI(title="UnderCover", lifespan=lifespan)
 _HTTP_ERROR_MIN = 400
 _AGENT_OPENAPI_OPERATIONS = frozenset(
     {
@@ -263,39 +276,15 @@ def respond_to_inbox_item(
     handler: CurrentHandler,
     session: DbSession,
 ) -> InboxRespondResponse:
-    """Record a handler inbox response and asynchronously resume the claim agent."""
-    spec = TraceSpec(
-        name=f"handler-inbox-{payload.action}",
-        as_type="span",
-        session_id=f"inbox-item-{item_id}",
-        user_id=handler.handler_id,
-        tags=["undercover", "handler-inbox", payload.action],
-        metadata={
-            "item_id": item_id,
-            "handler_id": handler.handler_id,
-            "action": payload.action,
-        },
-        trace_name=f"handler-inbox-{payload.action}",
-        input_data={**payload.model_dump(), "handler_id": handler.handler_id},
+    """Record a handler inbox response and resume the claim agent when needed."""
+    claim_detail, inbox_item, resume_payload = db.respond_to_inbox_item(
+        session, item_id, payload, handler.handler_id
     )
-    with traced_span(spec) as observation:
-        claim_detail, inbox_item, resume_payload = db.respond_to_inbox_item(
-            session, item_id, payload, handler.handler_id
-        )
-        notified = (
-            agent_client.notify_resume_claim(claim_detail.claim_id, resume_payload)
-            if payload.action in ("send_back", "answer_question")
-            else False
-        )
-        observation.update(
-            output={
-                "claim_id": claim_detail.claim_id,
-                "status": claim_detail.status,
-                "action": payload.action,
-                "agent_notified": notified,
-            }
-        )
-    flush_traces()
+    notified = (
+        agent_client.notify_resume_claim(claim_detail.claim_id, resume_payload)
+        if payload.action in ("send_back", "answer_question")
+        else False
+    )
     return InboxRespondResponse(
         claim=claim_detail,
         inbox_item=inbox_item,
@@ -615,29 +604,9 @@ def sign_off_claim(
     session: DbSession,
 ) -> ClaimDetail:
     """Record handler sign-off on a held claim and pay it directly."""
-    spec = TraceSpec(
-        name=f"handler-sign-off: {claim_id}",
-        as_type="span",
-        session_id=f"claim-{claim_id}-{claim_id}",
-        user_id=handler.handler_id,
-        tags=["undercover", "handler-sign-off"],
-        metadata={"claim_id": claim_id, "handler_id": handler.handler_id},
-        trace_name=f"handler-sign-off: {claim_id}",
-        input_data={"claim_id": claim_id, "handler_id": handler.handler_id},
+    result, _resume_payload = db.sign_off_claim_payout(
+        session, claim_id, handler.handler_id, payload.note
     )
-    with traced_span(spec) as observation:
-        result, _resume_payload = db.sign_off_claim_payout(
-            session, claim_id, handler.handler_id, payload.note
-        )
-        observation.update(
-            output={
-                "claim_id": result.claim_id,
-                "status": result.status,
-                "signed_off_by": result.signed_off_by,
-                "payment_status": result.payment_status,
-            }
-        )
-    flush_traces()
     return result
 
 
@@ -1154,3 +1123,26 @@ def stop_improver_round_internal(
 ) -> ImprovementRoundDetail:
     """Stop an improvement round internally (e.g. mid-eval spending limit cutoff)."""
     return improvement.stop_round(session, round_id, payload.reason, db._WRITE_LOCK)
+
+
+@app.get(
+    "/{full_path:path}",
+    operation_id="serve_dashboard",
+    include_in_schema=False,
+)
+def serve_dashboard(full_path: str) -> FileResponse:
+    """Serve the built static dashboard assets and SPA index fallback outside /api/."""
+    if full_path == "api" or full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="Not Found")
+    dist_root = get_backend_config().dashboard_dist_dir.resolve()
+    index_file = dist_root / "index.html"
+    if not index_file.is_file():
+        raise HTTPException(status_code=404, detail="Not Found")
+    if full_path:
+        candidate = (dist_root / full_path).resolve()
+        if candidate.is_relative_to(dist_root) and candidate.is_file():
+            return FileResponse(candidate)
+    return FileResponse(index_file)
+
+
+handler = Mangum(app, lifespan="off")
