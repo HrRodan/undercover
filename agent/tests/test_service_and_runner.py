@@ -15,13 +15,19 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent import __main__ as agent_cli
-from agent import cancellation
+from agent import cancellation, improver_api, tools
 from agent import main as agent_main
 from agent import runner as agent_runner
 from agent import service as agent_service
 from backend import agent_client
 from backend.main import app as backend_app
-from backend.tests.auth_helpers import DANA_EMAIL, auth_headers, install_fake_jwks
+from backend.tests.auth_helpers import (
+    DANA_EMAIL,
+    agent_headers,
+    auth_headers,
+    install_fake_jwks,
+    install_test_api_key,
+)
 
 
 class ThreadSafeStubModel(GenericFakeChatModel):
@@ -59,11 +65,14 @@ def isolated_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestCli
     """Configure isolated SQLite backend and patch agent backend factory."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "runner_test.db"))
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     monkeypatch.setattr(agent_main, "backend", lambda: TestClient(backend_app))
     monkeypatch.setattr(
         agent_client, "notify_resume_claim", lambda _cid, _payload: True
     )
-    return TestClient(backend_app)
+    return TestClient(
+        backend_app, headers={**agent_headers(), **auth_headers(DANA_EMAIL)}
+    )
 
 
 def test_parallel_runner_executes_25_claims_concurrently(
@@ -277,3 +286,22 @@ def test_stop_all_terminates_inflight_response_and_http_clients(
         assert claim["status"] != "left_for_handler"
     finally:
         test_runner.shutdown(wait_for_tasks=True)
+
+
+def test_agent_service_refuses_startup_without_api_key_and_reads_key_dynamically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Agent Service fails fast without UNDERCOVER_API_KEY; clients read key live."""
+    monkeypatch.delenv("UNDERCOVER_API_KEY", raising=False)
+    with (
+        pytest.raises(RuntimeError, match="UNDERCOVER_API_KEY"),
+        TestClient(agent_service.app),
+    ):
+        pass
+
+    # Setting the key after import (like load_dotenv in CLI) attaches X-API-Key live
+    late_key = "late-loaded-api-key-0123456789abcdef"
+    monkeypatch.setenv("UNDERCOVER_API_KEY", late_key)
+    with tools.backend() as client, improver_api.get_improver_client() as imp_client:
+        assert client.headers.get("X-API-Key") == late_key
+        assert imp_client.headers.get("X-API-Key") == late_key

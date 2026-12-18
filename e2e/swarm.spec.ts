@@ -1,5 +1,10 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { DANA_EMAIL, getAuthHeaders, signInAs } from "./authHelper";
+import {
+  AGENT_API_HEADERS,
+  DANA_EMAIL,
+  getAuthHeaders,
+  signInAs,
+} from "./authHelper";
 
 const STUB_AGENT_URL = "http://127.0.0.1:18003";
 
@@ -28,6 +33,7 @@ async function recordEvalCopyOutcome(
 ): Promise<void> {
   const isFirst = index === 0;
   await request.post(`/api/claims/${copyId}/model-calls`, {
+    headers: AGENT_API_HEADERS,
     data: {
       run_id: runId,
       attempt_number: 1,
@@ -45,6 +51,7 @@ async function recordEvalCopyOutcome(
     },
   });
   await request.post(`/api/claims/${copyId}/work-segments`, {
+    headers: AGENT_API_HEADERS,
     data: {
       run_id: runId,
       attempt_number: 1,
@@ -60,6 +67,7 @@ async function recordEvalCopyOutcome(
     },
   });
   await request.post(`/api/claims/${copyId}/decision`, {
+    headers: AGENT_API_HEADERS,
     data: {
       decision: isFirst ? "decline" : "refer",
       payout: 0.0,
@@ -131,6 +139,7 @@ test("starts swarm dispatch with N, starts evaluation with N, and renders Scoreb
   // 3. Play out an evaluation end-to-end via the backend API (isolated copies)
   const runId = `EVL-E2E-${String(Date.now())}`;
   const prepRes = await request.post("/api/evaluations/prepare", {
+    headers: AGENT_API_HEADERS,
     data: {
       run_id: runId,
       dataset: "held_out",
@@ -149,12 +158,13 @@ test("starts swarm dispatch with N, starts evaluation with N, and renders Scoreb
   }
 
   const scoreRes = await request.post(`/api/evaluations/${runId}/score`, {
+    headers: AGENT_API_HEADERS,
     data: { status: "completed" },
   });
   expect(scoreRes.status()).toBe(200);
 
   // Operational queue must remain untouched at 75 claims
-  const claimsRes = await request.get("/api/claims");
+  const claimsRes = await request.get("/api/claims", { headers });
   const operationalClaims = (await claimsRes.json()) as ClaimSummaryRow[];
   expect(operationalClaims).toHaveLength(75);
 

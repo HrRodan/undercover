@@ -18,7 +18,13 @@ from agent import service as agent_service
 from backend import agent_client, db
 from backend.main import app as backend_app
 from backend.models import EvalAnswerKeyRecord, EvalClaimTemplateRecord
-from backend.tests.auth_helpers import DANA_EMAIL, auth_headers, install_fake_jwks
+from backend.tests.auth_helpers import (
+    DANA_EMAIL,
+    agent_headers,
+    auth_headers,
+    install_fake_jwks,
+    install_test_api_key,
+)
 
 
 class EvalStubModel(GenericFakeChatModel):
@@ -84,8 +90,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Create isolated SQLite DB wired into agent.main.backend."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "eval_test.db"))
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     monkeypatch.setattr(agent_main, "backend", lambda: TestClient(app=backend_app))
-    return TestClient(backend_app)
+    return TestClient(
+        backend_app, headers={**agent_headers(), **auth_headers(DANA_EMAIL)}
+    )
 
 
 def test_eval_tables_seeded_and_isolated_from_queue(client: TestClient) -> None:

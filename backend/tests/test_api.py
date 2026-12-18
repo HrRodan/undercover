@@ -16,8 +16,10 @@ from backend.tests.auth_helpers import (
     LUKAS_EMAIL,
     MARCUS_EMAIL,
     PRIYA_EMAIL,
+    agent_headers,
     auth_headers,
     install_fake_jwks,
+    install_test_api_key,
 )
 
 
@@ -26,13 +28,14 @@ def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Return a TestClient configured against an isolated SQLite database."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "api_test.db"))
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     monkeypatch.setattr(agent_client, "notify_run_claims", lambda _ids: True)
     monkeypatch.setattr(
         agent_client, "notify_resume_claim", lambda _cid, _payload: True
     )
     monkeypatch.setattr(agent_client, "notify_reset_claim", lambda _cid: True)
     monkeypatch.setattr(agent_client, "notify_reset_all", lambda _ids: True)
-    return TestClient(app)
+    return TestClient(app, headers={**agent_headers(), **auth_headers(DANA_EMAIL)})
 
 
 def test_read_endpoints_and_config(api_client: TestClient) -> None:

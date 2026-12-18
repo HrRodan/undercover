@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  AGENT_API_HEADERS,
   DANA_EMAIL,
   getAuthHeaders,
   MARCUS_EMAIL,
@@ -56,6 +57,7 @@ test("covers handler roles, versioned config diff & rollback, settings, and impr
   // 2. Create a waiting_approval round with a pending config proposal via backend API
   const roundId = `RND-E2E-${String(Date.now())}`;
   const createRes = await request.post("/api/improver/rounds", {
+    headers: AGENT_API_HEADERS,
     data: {
       round_id: roundId,
       thread_id: `thr-${roundId}`,
@@ -68,6 +70,7 @@ test("covers handler roles, versioned config diff & rollback, settings, and impr
   expect(createRes.status()).toBe(200);
 
   const stateRes = await request.post(`/api/improver/rounds/${roundId}/state`, {
+    headers: AGENT_API_HEADERS,
     data: {
       status: "waiting_approval",
       stage: "waiting_config_approval",
@@ -123,6 +126,7 @@ test("covers handler roles, versioned config diff & rollback, settings, and impr
   const decideRes = await request.post(
     `/api/improver/rounds/${roundId}/proposals/${String(proposalId)}/decide`,
     {
+      headers: AGENT_API_HEADERS,
       data: {
         decision: "approve",
         handler_id: "HND-01",
@@ -137,6 +141,7 @@ test("covers handler roles, versioned config diff & rollback, settings, and impr
   expect(newVer).toBeGreaterThanOrEqual(2);
 
   await request.post(`/api/improver/rounds/${roundId}/state`, {
+    headers: AGENT_API_HEADERS,
     data: {
       status: "completed",
       stage: "completed",

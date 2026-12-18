@@ -3,6 +3,10 @@ import { expect, type APIRequestContext, type Page } from "@playwright/test";
 export const STUB_AUTH_URL = "http://127.0.0.1:18004";
 export const STUB_AGENT_URL = "http://127.0.0.1:18003";
 export const TEST_PASSWORD = "test-handler-password";
+export const E2E_API_KEY = "e2e-test-undercover-api-key-0123456789abcdef";
+export const AGENT_API_HEADERS: Record<string, string> = {
+  "X-API-Key": E2E_API_KEY,
+};
 
 export const DANA_EMAIL = "dana.whitfield@undercover.example";
 export const MARCUS_EMAIL = "marcus.oyelaran@undercover.example";

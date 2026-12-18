@@ -17,6 +17,7 @@ MARCUS_EMAIL = "marcus.oyelaran@undercover.example"
 PRIYA_EMAIL = "priya.raman@undercover.example"
 LUKAS_EMAIL = "lukas.weber@undercover.example"
 ELENA_EMAIL = "elena.kowalski@undercover.example"
+TEST_API_KEY = "test-undercover-api-key-0123456789abcdef"
 
 
 class _FakeSigningKey:
@@ -55,6 +56,19 @@ def make_test_token(
 def auth_headers(email: str = DANA_EMAIL) -> dict[str, str]:
     """Build an Authorization: Bearer header dictionary for email."""
     return {"Authorization": f"Bearer {make_test_token(email)}"}
+
+
+def agent_headers(api_key: str = TEST_API_KEY) -> dict[str, str]:
+    """Build an X-API-Key header dictionary for agent requests."""
+    return {"X-API-Key": api_key}
+
+
+def install_test_api_key(
+    monkeypatch: pytest.MonkeyPatch, api_key: str = TEST_API_KEY
+) -> str:
+    """Configure UNDERCOVER_API_KEY for offline unit and API tests."""
+    monkeypatch.setenv("UNDERCOVER_API_KEY", api_key)
+    return api_key
 
 
 def install_fake_jwks(monkeypatch: pytest.MonkeyPatch) -> None:

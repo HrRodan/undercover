@@ -51,6 +51,7 @@ class AgentConfig:
     qdrant_collection_name: str
     knowledge_file: Path
     memory_enabled: bool
+    api_key: str
 
 
 def _resolve_memory_enabled() -> bool:
@@ -177,4 +178,5 @@ def get_agent_config() -> AgentConfig:
             os.getenv("UNDERCOVER_KNOWLEDGE_FILE", str(DEFAULT_KNOWLEDGE_FILE))
         ),
         memory_enabled=_resolve_memory_enabled(),
+        api_key=os.getenv("UNDERCOVER_API_KEY", "").strip(),
     )

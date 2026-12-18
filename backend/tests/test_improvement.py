@@ -25,8 +25,10 @@ from backend.schemas import PlatformSettingsDetail, VersionScoreSummary
 from backend.tests.auth_helpers import (
     DANA_EMAIL,
     MARCUS_EMAIL,
+    agent_headers,
     auth_headers,
     install_fake_jwks,
+    install_test_api_key,
 )
 
 
@@ -285,8 +287,9 @@ def test_optimizer_context_rich_eval_diagnostics_and_zero_held_out_leakage(
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "context.db"))
     monkeypatch.delenv("MODEL_NAME", raising=False)
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     db.init_db()
-    client = TestClient(app)
+    client = TestClient(app, headers=agent_headers())
 
     with Session(db.get_engine()) as session:
         eval_templates = list(
@@ -453,8 +456,9 @@ def test_round_auth_frozen_settings_budget_and_stop_before_verdict(
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "lifecycle1.db"))
     monkeypatch.delenv("MODEL_NAME", raising=False)
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     db.init_db()
-    client = TestClient(app)
+    client = TestClient(app, headers=agent_headers())
     dana = auth_headers(DANA_EMAIL)
     marcus = auth_headers(MARCUS_EMAIL)
 
@@ -640,8 +644,9 @@ def test_round_verdict_preservation_stale_cleanup_and_proxy_conflict(
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "lifecycle2.db"))
     monkeypatch.delenv("MODEL_NAME", raising=False)
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     db.init_db()
-    client = TestClient(app)
+    client = TestClient(app, headers=agent_headers())
     dana = auth_headers(DANA_EMAIL)
 
     monkeypatch.setattr(
@@ -956,8 +961,9 @@ def test_optimizer_context_learns_from_prior_tests_without_held_out_leakage(
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "hist.db"))
     monkeypatch.delenv("MODEL_NAME", raising=False)
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     db.init_db()
-    client = TestClient(app)
+    client = TestClient(app, headers=agent_headers())
     dana = auth_headers(DANA_EMAIL)
 
     _create_round1_with_rejected_and_approved_v2(client)

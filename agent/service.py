@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from agent.checkpointer import close_checkpointer, get_checkpointer
+from agent.config import get_agent_config
 from agent.runner import ActiveRunConflictError, get_runner
 
 
@@ -74,7 +75,12 @@ class RejectImprovementServiceRequest(BaseModel):
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialize checkpointer, mark stale runs/rounds stopped, recover inbox."""
+    """Validate API key, initialize checkpointer, mark stale runs stopped, recover."""
+    if not get_agent_config().api_key:
+        raise RuntimeError(
+            "UNDERCOVER_API_KEY is missing. Set it in .env before starting "
+            "the UnderCover Agent Service."
+        )
     get_checkpointer()
     runner = get_runner()
     runner.mark_stale_runs_stopped()

@@ -1,10 +1,11 @@
-"""Supabase Auth JWKS JWT verification and handler role dependencies."""
+"""Supabase Auth JWKS JWT verification, API key auth, and handler role dependencies."""
 
+import secrets
 import threading
 from typing import Annotated, Any
 
 import jwt
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -64,19 +65,9 @@ def decode_access_token(token: str) -> dict[str, Any]:
         ) from exc
 
 
-def get_current_handler(
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(_BEARER_SCHEME)
-    ],
-    session: Annotated[Session, Depends(db.get_session)],
-) -> HandlerDetail:
-    """Verify the Bearer JWT and return the matching claims handler profile."""
-    if credentials is None or not credentials.credentials:
-        raise HTTPException(
-            status_code=401,
-            detail="Sign-in required to perform this action.",
-        )
-    claims = decode_access_token(credentials.credentials)
+def _resolve_handler_from_token(token: str, session: Session) -> HandlerDetail:
+    """Decode a Bearer JWT and return the matching claims handler profile."""
+    claims = decode_access_token(token)
     email = str(claims.get("email") or "").strip().lower()
     if not email:
         raise HTTPException(
@@ -100,6 +91,66 @@ def get_current_handler(
     )
 
 
+def _has_valid_api_key(request: Request) -> bool:
+    """Return True if X-API-Key matches UNDERCOVER_API_KEY in constant time."""
+    expected = get_backend_config().api_key
+    if not expected:
+        return False
+    provided = request.headers.get("X-API-Key", "")
+    return secrets.compare_digest(provided, expected)
+
+
+def _extract_bearer_token(request: Request) -> str | None:
+    """Extract a Bearer token from the Authorization header, if present."""
+    raw = request.headers.get("Authorization", "").strip()
+    if not raw:
+        return None
+    scheme, _, token = raw.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return None
+    return token.strip()
+
+
+def require_agent_key(request: Request) -> None:
+    """Require a valid X-API-Key header for agent-only backend routes."""
+    if not _has_valid_api_key(request):
+        raise HTTPException(
+            status_code=401,
+            detail="Valid X-API-Key header required.",
+        )
+
+
+def require_agent_or_handler(
+    request: Request,
+    session: Annotated[Session, Depends(db.get_session)],
+) -> HandlerDetail | None:
+    """Accept either a valid X-API-Key header or a signed-in handler Bearer JWT."""
+    if _has_valid_api_key(request):
+        return None
+    token = _extract_bearer_token(request)
+    if token is not None:
+        return _resolve_handler_from_token(token, session)
+    raise HTTPException(
+        status_code=401,
+        detail="Valid X-API-Key header or handler sign-in required.",
+    )
+
+
+def get_current_handler(
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(_BEARER_SCHEME)
+    ],
+    session: Annotated[Session, Depends(db.get_session)],
+) -> HandlerDetail:
+    """Verify the Bearer JWT and return the matching claims handler profile."""
+    if credentials is None or not credentials.credentials:
+        raise HTTPException(
+            status_code=401,
+            detail="Sign-in required to perform this action.",
+        )
+    return _resolve_handler_from_token(credentials.credentials, session)
+
+
 def require_senior_handler(
     handler: Annotated[HandlerDetail, Depends(get_current_handler)],
 ) -> HandlerDetail:
@@ -117,3 +168,5 @@ def require_senior_handler(
 
 CurrentHandler = Annotated[HandlerDetail, Depends(get_current_handler)]
 SeniorHandler = Annotated[HandlerDetail, Depends(require_senior_handler)]
+RequireAgentKey = Annotated[None, Depends(require_agent_key)]
+AgentOrHandler = Annotated[HandlerDetail | None, Depends(require_agent_or_handler)]

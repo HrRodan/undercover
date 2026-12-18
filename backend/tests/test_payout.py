@@ -13,13 +13,15 @@ from backend.schemas import (
     PolicyDetail,
     PreviousClaim,
 )
+from backend.tests.auth_helpers import agent_headers, install_test_api_key
 
 
 @pytest.fixture
 def payout_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Return a TestClient wired to an isolated SQLite database."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "payout_test.db"))
-    return TestClient(app)
+    install_test_api_key(monkeypatch)
+    return TestClient(app, headers=agent_headers())
 
 
 def test_baggage_payout_economy_multi_item_cash_and_deductible(

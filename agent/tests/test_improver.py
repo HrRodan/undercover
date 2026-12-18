@@ -24,6 +24,7 @@ from backend.models import (
     EvalAnswerKeyRecord,
     PlatformSettingsRecord,
 )
+from backend.tests.auth_helpers import agent_headers, install_test_api_key
 
 
 class _ScriptedImproverLLM(BaseChatModel):
@@ -71,10 +72,11 @@ def _install_inprocess_backend(
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / db_name))
     monkeypatch.delenv("MODEL_NAME", raising=False)
     monkeypatch.setenv("UNDERCOVER_MEMORY_ENABLED", "false")
+    install_test_api_key(monkeypatch)
     db.init_db()
 
     def _make_client() -> TestClient:
-        return TestClient(backend_app)
+        return TestClient(backend_app, headers=agent_headers())
 
     monkeypatch.setattr(improver_api, "get_improver_client", _make_client)
     monkeypatch.setattr(tools, "get_backend_client", _make_client)

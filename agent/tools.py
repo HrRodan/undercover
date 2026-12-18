@@ -86,10 +86,18 @@ _ACTIVE_CLAIM_ITEMS: ContextVar[list[dict[str, Any]] | None] = ContextVar(
 )
 
 
+def apply_api_key_header(client: httpx.Client) -> httpx.Client:
+    """Attach the configured UNDERCOVER_API_KEY as X-API-Key when not already set."""
+    api_key = get_agent_config().api_key
+    if api_key and "x-api-key" not in {k.lower() for k in client.headers}:
+        client.headers["X-API-Key"] = api_key
+    return client
+
+
 def backend() -> httpx.Client:
     """Return an HTTP client for the UnderCover backend."""
     cfg = get_agent_config()
-    return httpx.Client(base_url=cfg.backend_url, timeout=30)
+    return apply_api_key_header(httpx.Client(base_url=cfg.backend_url, timeout=30))
 
 
 def get_backend_client() -> httpx.Client:
@@ -97,7 +105,7 @@ def get_backend_client() -> httpx.Client:
     main_mod = sys.modules.get("agent.main")
     if main_mod is not None and hasattr(main_mod, "backend"):
         factory: Callable[[], httpx.Client] = main_mod.backend
-        return factory()
+        return apply_api_key_header(factory())
     return backend()
 
 

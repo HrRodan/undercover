@@ -14,7 +14,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 from agent import main as agent_main
 from backend import agent_client
 from backend.main import app
-from backend.tests.auth_helpers import DANA_EMAIL, auth_headers, install_fake_jwks
+from backend.tests.auth_helpers import (
+    DANA_EMAIL,
+    agent_headers,
+    auth_headers,
+    install_fake_jwks,
+    install_test_api_key,
+)
 
 
 class TelemetryStubModel(GenericFakeChatModel):
@@ -30,11 +36,12 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Create an isolated SQLite backend TestClient wired into agent.main."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "telemetry_test.db"))
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     monkeypatch.setattr(agent_main, "backend", lambda: TestClient(app))
     monkeypatch.setattr(
         agent_client, "notify_resume_claim", lambda _cid, _payload: True
     )
-    return TestClient(app)
+    return TestClient(app, headers={**agent_headers(), **auth_headers(DANA_EMAIL)})
 
 
 def _ai_msg(

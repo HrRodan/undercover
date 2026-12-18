@@ -11,6 +11,7 @@ const STUB_JUDGE_URL = "http://127.0.0.1:18005";
 const STUB_AGENT_URL = "http://127.0.0.1:18003";
 const E2E_BACKEND_URL = "http://127.0.0.1:18000";
 const STUB_AUTH_KEY = "sb_publishable_e2e_stub_key";
+const E2E_API_KEY = "e2e-test-undercover-api-key-0123456789abcdef";
 
 export default defineConfig({
   testDir: "e2e",
@@ -46,6 +47,7 @@ export default defineConfig({
       env: {
         ...BASE_ENV,
         UNDERCOVER_AGENT: STUB_AGENT_URL,
+        UNDERCOVER_API_KEY: E2E_API_KEY,
         VITE_SUPABASE_URL: STUB_AUTH_URL,
         OPENROUTER_DECISIONS_URL: STUB_JUDGE_URL,
         DATABASE_URL: "",

@@ -15,7 +15,12 @@ from backend import (
     prechecks,
     settings_store,
 )
-from backend.auth import CurrentHandler, SeniorHandler
+from backend.auth import (
+    AgentOrHandler,
+    CurrentHandler,
+    RequireAgentKey,
+    SeniorHandler,
+)
 from backend.schemas import (
     AgentRunDetail,
     AgentRunSummary,
@@ -109,13 +114,13 @@ def health() -> dict[str, str]:
 
 
 @app.get("/api/config", operation_id="get_config")
-def get_config() -> ConfigResponse:
+def get_config(_handler: CurrentHandler) -> ConfigResponse:
     """Return the active file, model, database, and concurrency configuration."""
     return db.get_config_response()
 
 
 @app.get("/api/agent/status", operation_id="get_agent_status")
-def get_agent_status() -> AgentStatusResponse:
+def get_agent_status(_handler: CurrentHandler) -> AgentStatusResponse:
     """Return live worker count and active claim IDs from the Agent Service."""
     raw = agent_client.fetch_agent_status()
     return AgentStatusResponse(
@@ -132,19 +137,21 @@ def get_agent_status() -> AgentStatusResponse:
 
 
 @app.get("/api/claims", operation_id="list_claims")
-def list_claims(session: DbSession) -> list[ClaimSummary]:
+def list_claims(_actor: AgentOrHandler, session: DbSession) -> list[ClaimSummary]:
     """Return all claims in queue order."""
     return db.list_claims(session)
 
 
 @app.get("/api/claims/{claim_id}", operation_id="get_claim")
-def get_claim(claim_id: str, session: DbSession) -> ClaimDetail:
+def get_claim(claim_id: str, _actor: AgentOrHandler, session: DbSession) -> ClaimDetail:
     """Return the full claim record including steps, notes, payment, and inbox."""
     return db.get_claim_detail(session, claim_id)
 
 
 @app.get("/api/claims/{claim_id}/context", operation_id="get_claim_context")
-def get_claim_context(claim_id: str, session: DbSession) -> ClaimContextResponse:
+def get_claim_context(
+    claim_id: str, _agent: RequireAgentKey, session: DbSession
+) -> ClaimContextResponse:
     """Return bundled claim, policy, customer history, and deterministic pre-checks."""
     claim = db.get_claim_detail(session, claim_id)
     policy = db.get_policy_detail(session, claim.policy_id)
@@ -165,13 +172,17 @@ def get_claim_context(claim_id: str, session: DbSession) -> ClaimContextResponse
 
 
 @app.get("/api/policies/{policy_id}", operation_id="get_policy")
-def get_policy(policy_id: str, session: DbSession) -> PolicyDetail:
+def get_policy(
+    policy_id: str, _actor: AgentOrHandler, session: DbSession
+) -> PolicyDetail:
     """Return a policy with its plan limits and add-on details."""
     return db.get_policy_detail(session, policy_id)
 
 
 @app.get("/api/customers/{customer_id}", operation_id="get_customer")
-def get_customer(customer_id: str, session: DbSession) -> CustomerDetail:
+def get_customer(
+    customer_id: str, _actor: AgentOrHandler, session: DbSession
+) -> CustomerDetail:
     """Return a customer profile and prior claim history."""
     return db.get_customer_detail(session, customer_id)
 
@@ -183,26 +194,31 @@ def get_current_handler_profile(handler: CurrentHandler) -> HandlerDetail:
 
 
 @app.get("/api/handlers", operation_id="list_handlers")
-def list_handlers(session: DbSession) -> list[HandlerDetail]:
+def list_handlers(_handler: CurrentHandler, session: DbSession) -> list[HandlerDetail]:
     """Return all claims handlers."""
     return db.list_handlers(session)
 
 
 @app.get("/api/payments", operation_id="list_payments")
-def list_payments(session: DbSession) -> list[PaymentDetail]:
+def list_payments(_handler: CurrentHandler, session: DbSession) -> list[PaymentDetail]:
     """Return all recorded single-payout entries from the payments ledger."""
     return db.list_payments(session)
 
 
 @app.get("/api/inbox", operation_id="list_inbox_items")
-def list_inbox_items(session: DbSession) -> list[HandlerInboxItemDetail]:
+def list_inbox_items(
+    _actor: AgentOrHandler, session: DbSession
+) -> list[HandlerInboxItemDetail]:
     """Return all pending and resolved handler inbox items."""
     return db.list_inbox_items(session)
 
 
 @app.post("/api/claims/{claim_id}/inbox", operation_id="upsert_inbox_item")
 def upsert_inbox_item(
-    claim_id: str, payload: UpsertInboxItemRequest, session: DbSession
+    claim_id: str,
+    payload: UpsertInboxItemRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> HandlerInboxItemDetail:
     """Idempotently create or update a pending handler inbox item for a claim."""
     return db.upsert_inbox_item(session, claim_id, payload)
@@ -254,13 +270,17 @@ def respond_to_inbox_item(
 
 
 @app.get("/api/policy-wording", operation_id="get_policy_wording")
-def get_policy_wording(session: DbSession) -> PolicyWordingResponse:
+def get_policy_wording(
+    _actor: AgentOrHandler, session: DbSession
+) -> PolicyWordingResponse:
     """Return the active contractual policy wording."""
     return db.get_policy_wording_doc(session)
 
 
 @app.get("/api/claims-manual", operation_id="get_claims_manual")
-def get_claims_manual(session: DbSession) -> ClaimsManualResponse:
+def get_claims_manual(
+    _actor: AgentOrHandler, session: DbSession
+) -> ClaimsManualResponse:
     """Return the active internal claims handling manual."""
     return db.get_claims_manual_doc(session)
 
@@ -270,7 +290,7 @@ def get_claims_manual(session: DbSession) -> ClaimsManualResponse:
     operation_id="list_document_sections",
 )
 def list_document_sections(
-    doc_name: str, session: DbSession
+    doc_name: str, _agent: RequireAgentKey, session: DbSession
 ) -> list[DocumentSectionSummary]:
     """List section identifiers and titles for the policy wording or claims manual."""
     return db.list_document_sections(session, doc_name)
@@ -281,7 +301,10 @@ def list_document_sections(
     operation_id="get_document_section",
 )
 def get_document_section(
-    doc_name: str, section_id: str, session: DbSession
+    doc_name: str,
+    section_id: str,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> DocumentSectionDetail:
     """Return a single section of the policy wording or claims manual."""
     return db.get_document_section(session, doc_name, section_id)
@@ -292,7 +315,9 @@ def get_document_section(
     operation_id="search_document_sections",
 )
 def search_document_sections(
-    payload: DocumentSearchRequest, session: DbSession
+    payload: DocumentSearchRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> list[DocumentSectionDetail]:
     """Search across the policy wording and claims manual for matching sections."""
     return db.search_document_sections(session, payload.query)
@@ -303,7 +328,10 @@ def search_document_sections(
     operation_id="record_claim_section_read",
 )
 def record_claim_section_read(
-    claim_id: str, payload: SectionReadRequest, session: DbSession
+    claim_id: str,
+    payload: SectionReadRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> DocumentSectionDetail:
     """Read a document section and record it on the specified claim."""
     return db.record_claim_section_read(
@@ -312,31 +340,41 @@ def record_claim_section_read(
 
 
 @app.get("/api/instructions", operation_id="get_instructions")
-def get_instructions(session: DbSession) -> InstructionsResponse:
+def get_instructions(
+    _actor: AgentOrHandler, session: DbSession
+) -> InstructionsResponse:
     """Return the read-only system instructions for the UnderCover Claim Agent."""
     return db.get_instructions_doc(session)
 
 
 @app.get("/api/agent/config/active", operation_id="get_active_agent_config")
-def get_active_agent_config(session: DbSession) -> AgentRuntimeConfig:
+def get_active_agent_config(
+    _agent: RequireAgentKey, session: DbSession
+) -> AgentRuntimeConfig:
     """Return the score-free active configuration for the Claim Agent."""
     return config_versions.get_agent_runtime_config(session)
 
 
 @app.get("/api/agent/config/{version}", operation_id="get_agent_config_version")
-def get_agent_config_version(version: int, session: DbSession) -> AgentRuntimeConfig:
+def get_agent_config_version(
+    version: int, _agent: RequireAgentKey, session: DbSession
+) -> AgentRuntimeConfig:
     """Return one score-free configuration version for the Claim Agent."""
     return config_versions.get_agent_runtime_config(session, version=version)
 
 
 @app.get("/api/config-versions", operation_id="list_config_versions")
-def list_config_versions(session: DbSession) -> list[ConfigVersionDetail]:
+def list_config_versions(
+    _handler: CurrentHandler, session: DbSession
+) -> list[ConfigVersionDetail]:
     """Return all Claim Agent configuration versions with held-out scores."""
     return config_versions.list_config_versions(session)
 
 
 @app.get("/api/config-versions/rollbacks", operation_id="list_config_rollbacks")
-def list_config_rollbacks(session: DbSession) -> list[ConfigRollbackDetail]:
+def list_config_rollbacks(
+    _handler: CurrentHandler, session: DbSession
+) -> list[ConfigRollbackDetail]:
     """Return the audit log of manual configuration rollbacks newest first."""
     return config_versions.list_config_rollbacks(session)
 
@@ -346,14 +384,19 @@ def list_config_rollbacks(session: DbSession) -> list[ConfigRollbackDetail]:
     operation_id="diff_config_versions",
 )
 def diff_config_versions(
-    from_version: int, to_version: int, session: DbSession
+    from_version: int,
+    to_version: int,
+    _handler: CurrentHandler,
+    session: DbSession,
 ) -> ConfigDiffResponse:
     """Compute a structured difflib comparison between two configuration versions."""
     return config_versions.diff_config_versions(session, from_version, to_version)
 
 
 @app.get("/api/config-versions/{version}", operation_id="get_config_version")
-def get_config_version(version: int, session: DbSession) -> ConfigVersionDetail:
+def get_config_version(
+    version: int, _actor: AgentOrHandler, session: DbSession
+) -> ConfigVersionDetail:
     """Return a single Claim Agent configuration version with its scores."""
     return config_versions.get_config_version(session, version)
 
@@ -375,7 +418,9 @@ def rollback_config_version(
 
 
 @app.get("/api/improvement/recipes", operation_id="list_recipe_versions")
-def list_recipe_versions(session: DbSession) -> list[RecipeVersionDetail]:
+def list_recipe_versions(
+    _actor: AgentOrHandler, session: DbSession
+) -> list[RecipeVersionDetail]:
     """Return all improver recipe versions ordered newest first."""
     return config_versions.list_recipe_versions(session)
 
@@ -385,14 +430,19 @@ def list_recipe_versions(session: DbSession) -> list[RecipeVersionDetail]:
     operation_id="diff_recipe_versions",
 )
 def diff_recipe_versions(
-    from_version: int, to_version: int, session: DbSession
+    from_version: int,
+    to_version: int,
+    _handler: CurrentHandler,
+    session: DbSession,
 ) -> RecipeDiffResponse:
     """Compute a structured difflib comparison between two recipe versions."""
     return config_versions.diff_recipe_versions(session, from_version, to_version)
 
 
 @app.get("/api/settings", operation_id="get_platform_settings")
-def get_platform_settings(session: DbSession) -> PlatformSettingsDetail:
+def get_platform_settings(
+    _handler: CurrentHandler, session: DbSession
+) -> PlatformSettingsDetail:
     """Return the current operational and self-improvement settings."""
     return settings_store.get_settings(session)
 
@@ -408,14 +458,17 @@ def update_platform_settings(
 
 
 @app.get("/api/allowed-models", operation_id="list_allowed_models")
-def list_allowed_models() -> list[AllowedModelDetail]:
+def list_allowed_models(_actor: AgentOrHandler) -> list[AllowedModelDetail]:
     """Return the read-only list of models allowed for the Claim Agent."""
     return settings_store.get_allowed_models()
 
 
 @app.post("/api/claims/{claim_id}/steps", operation_id="record_claim_step")
 def record_claim_step(
-    claim_id: str, payload: StepRequest, session: DbSession
+    claim_id: str,
+    payload: StepRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> ClaimDetail:
     """Record a progress step while the agent works on a claim."""
     return db.record_step(session, claim_id, payload.message)
@@ -426,7 +479,10 @@ def record_claim_step(
     operation_id="record_claim_model_call",
 )
 def record_claim_model_call(
-    claim_id: str, payload: RecordModelCallRequest, session: DbSession
+    claim_id: str,
+    payload: RecordModelCallRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> ClaimModelCallDetail:
     """Record token usage, OpenRouter cost, and latency for one LLM call."""
     return db.record_claim_model_call(session, claim_id, payload)
@@ -437,7 +493,7 @@ def record_claim_model_call(
     operation_id="list_claim_model_calls",
 )
 def list_claim_model_calls(
-    claim_id: str, session: DbSession
+    claim_id: str, _handler: CurrentHandler, session: DbSession
 ) -> list[ClaimModelCallDetail]:
     """Return all recorded LLM calls for a claim in chronological order."""
     return db.list_claim_model_calls(session, claim_id)
@@ -448,21 +504,28 @@ def list_claim_model_calls(
     operation_id="record_claim_work_segment",
 )
 def record_claim_work_segment(
-    claim_id: str, payload: RecordWorkSegmentRequest, session: DbSession
+    claim_id: str,
+    payload: RecordWorkSegmentRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> ClaimWorkSegmentDetail:
     """Record an active agent work segment excluding any wait for handler sign-off."""
     return db.record_claim_work_segment(session, claim_id, payload)
 
 
 @app.get("/api/metrics/summary", operation_id="get_metrics_summary")
-def get_metrics_summary(session: DbSession) -> AggregateMetricsSummary:
+def get_metrics_summary(
+    _handler: CurrentHandler, session: DbSession
+) -> AggregateMetricsSummary:
     """Return aggregated cost, token, and time metrics across operational claims."""
     return db.get_metrics_summary(session)
 
 
 @app.post("/api/payout/calculate", operation_id="calculate_payout")
 def calculate_payout(
-    payload: PayoutCalculationRequest, session: DbSession
+    payload: PayoutCalculationRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> PayoutCalculationResponse:
     """Calculate the itemized payout for an approved claim under UnderCover rules."""
     policy = db.get_policy_detail(session, payload.policy_id)
@@ -478,7 +541,10 @@ def calculate_payout(
 
 @app.post("/api/claims/{claim_id}/decision", operation_id="decide_claim")
 def decide_claim(
-    claim_id: str, payload: DecisionRequest, session: DbSession
+    claim_id: str,
+    payload: DecisionRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> ClaimDecisionResponse:
     """Record a claim decision idempotently and return whether sign-off is needed."""
     claim_detail, needs_sign_off = db.record_decision(session, claim_id, payload)
@@ -486,14 +552,22 @@ def decide_claim(
 
 
 @app.post("/api/claims/{claim_id}/pay", operation_id="pay_claim")
-def pay_claim(claim_id: str, payload: PayRequest, session: DbSession) -> ClaimDetail:
+def pay_claim(
+    claim_id: str,
+    payload: PayRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
+) -> ClaimDetail:
     """Pay an approved claim once if within limit or signed off by a handler."""
     return db.pay_claim_amount(session, claim_id, payload.amount)
 
 
 @app.post("/api/claims/{claim_id}/fail", operation_id="fail_claim")
 def fail_claim(
-    claim_id: str, payload: FailClaimRequest, session: DbSession
+    claim_id: str,
+    payload: FailClaimRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> ClaimDetail:
     """Record a failed attempt on a claim and reset or leave for a handler."""
     return db.fail_claim_attempt(session, claim_id, payload.error)
@@ -606,26 +680,35 @@ def start_dispatch(
 
 
 @app.post("/api/runs", operation_id="create_agent_run")
-def create_agent_run(payload: CreateRunRequest, session: DbSession) -> AgentRunDetail:
+def create_agent_run(
+    payload: CreateRunRequest, _agent: RequireAgentKey, session: DbSession
+) -> AgentRunDetail:
     """Create a new persisted dispatch or evaluation run record."""
     return db.create_agent_run(session, payload)
 
 
 @app.get("/api/runs", operation_id="list_agent_runs")
-def list_agent_runs(session: DbSession) -> list[AgentRunSummary]:
+def list_agent_runs(
+    _handler: CurrentHandler, session: DbSession
+) -> list[AgentRunSummary]:
     """Return all dispatch and evaluation runs ordered newest first."""
     return db.list_agent_runs(session)
 
 
 @app.get("/api/runs/{run_id}", operation_id="get_agent_run")
-def get_agent_run(run_id: str, session: DbSession) -> AgentRunDetail:
+def get_agent_run(
+    run_id: str, _handler: CurrentHandler, session: DbSession
+) -> AgentRunDetail:
     """Return full details, per-claim tracking, and summary for one run."""
     return db.get_agent_run_detail(session, run_id)
 
 
 @app.post("/api/runs/{run_id}/claims", operation_id="register_agent_run_claims")
 def register_agent_run_claims(
-    run_id: str, payload: RegisterRunClaimsRequest, session: DbSession
+    run_id: str,
+    payload: RegisterRunClaimsRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> AgentRunDetail:
     """Register target claim IDs against a running dispatch or evaluation."""
     return db.register_agent_run_claims(session, run_id, payload.claim_ids)
@@ -633,14 +716,19 @@ def register_agent_run_claims(
 
 @app.post("/api/runs/{run_id}/finish", operation_id="finish_agent_run")
 def finish_agent_run(
-    run_id: str, payload: FinishRunRequest, session: DbSession
+    run_id: str,
+    payload: FinishRunRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> AgentRunDetail:
     """Finalize a run's aggregates and terminal status."""
     return db.finish_agent_run(session, run_id, payload.status)
 
 
 @app.post("/api/runs/stop-running", operation_id="stop_running_agent_runs")
-def stop_running_agent_runs(session: DbSession) -> StopRunningRunsResponse:
+def stop_running_agent_runs(
+    _agent: RequireAgentKey, session: DbSession
+) -> StopRunningRunsResponse:
     """Mark every currently running dispatch or evaluation as stopped."""
     return StopRunningRunsResponse(stopped_run_ids=db.stop_running_agent_runs(session))
 
@@ -669,7 +757,9 @@ def start_evaluation(
 
 @app.post("/api/evaluations/prepare", operation_id="prepare_evaluation")
 def prepare_evaluation(
-    payload: PrepareEvaluationRequest, session: DbSession
+    payload: PrepareEvaluationRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> PrepareEvaluationResponse:
     """Create an evaluation run and provision isolated claim copies."""
     return db.prepare_evaluation_run(session, payload)
@@ -677,20 +767,27 @@ def prepare_evaluation(
 
 @app.post("/api/evaluations/{run_id}/score", operation_id="score_evaluation")
 def score_evaluation(
-    run_id: str, payload: ScoreEvaluationRequest, session: DbSession
+    run_id: str,
+    payload: ScoreEvaluationRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> AgentRunDetail:
     """Finalize an evaluation run and score all copies against handler decisions."""
     return db.score_evaluation_run(session, run_id, payload.status)
 
 
 @app.get("/api/evaluations", operation_id="list_evaluations")
-def list_evaluations(session: DbSession) -> list[AgentRunSummary]:
+def list_evaluations(
+    _handler: CurrentHandler, session: DbSession
+) -> list[AgentRunSummary]:
     """Return all evaluation runs ordered newest first for the Scoreboard."""
     return db.list_agent_runs(session, kind="evaluation")
 
 
 @app.get("/api/evaluations/{run_id}", operation_id="get_evaluation")
-def get_evaluation(run_id: str, session: DbSession) -> AgentRunDetail:
+def get_evaluation(
+    run_id: str, _handler: CurrentHandler, session: DbSession
+) -> AgentRunDetail:
     """Return one evaluation run with scored per-claim comparisons."""
     return db.get_agent_run_detail(session, run_id)
 
@@ -891,7 +988,9 @@ def stop_improvement_round(
     operation_id="create_improver_auto_session",
 )
 def create_improver_auto_session(
-    payload: CreateAutoSessionInternalRequest, session: DbSession
+    payload: CreateAutoSessionInternalRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> AutoImprovementSessionDetail:
     """Register a new Auto Mode session (internal Agent Service route)."""
     return improvement.create_auto_session(session, payload, db._WRITE_LOCK)
@@ -904,6 +1003,7 @@ def create_improver_auto_session(
 def update_improver_auto_session(
     session_id: str,
     payload: UpdateAutoSessionInternalRequest,
+    _agent: RequireAgentKey,
     session: DbSession,
 ) -> AutoImprovementSessionDetail:
     """Update an Auto Mode session's status and round count (internal route)."""
@@ -912,7 +1012,9 @@ def update_improver_auto_session(
 
 @app.post("/api/improver/rounds", operation_id="create_improver_round")
 def create_improver_round(
-    payload: CreateRoundInternalRequest, session: DbSession
+    payload: CreateRoundInternalRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> ImprovementRoundDetail:
     """Register a new improvement round with frozen settings snapshot (internal)."""
     return improvement.create_round(session, payload, db._WRITE_LOCK)
@@ -922,7 +1024,9 @@ def create_improver_round(
     "/api/improver/rounds/stop-stale",
     operation_id="stop_stale_improver_rounds",
 )
-def stop_stale_improver_rounds(session: DbSession) -> StopStaleRoundsResponse:
+def stop_stale_improver_rounds(
+    _agent: RequireAgentKey, session: DbSession
+) -> StopStaleRoundsResponse:
     """Mark stale running rounds and auto sessions stopped on service startup."""
     return improvement.stop_stale_running_rounds(session, db._WRITE_LOCK)
 
@@ -932,7 +1036,7 @@ def stop_stale_improver_rounds(session: DbSession) -> StopStaleRoundsResponse:
     operation_id="get_improver_round_internal",
 )
 def get_improver_round_internal(
-    round_id: str, session: DbSession
+    round_id: str, _agent: RequireAgentKey, session: DbSession
 ) -> ImprovementRoundDetail:
     """Fetch one improvement round record (internal Agent Service route)."""
     return improvement.get_round_detail(session, round_id)
@@ -942,7 +1046,9 @@ def get_improver_round_internal(
     "/api/improver/rounds/{round_id}/context",
     operation_id="get_improver_context",
 )
-def get_improver_context(round_id: str, session: DbSession) -> OptimizerContextResponse:
+def get_improver_context(
+    round_id: str, _agent: RequireAgentKey, session: DbSession
+) -> OptimizerContextResponse:
     """Return the rich Optimizer diagnostic context (zero held-out claim details)."""
     return improvement.build_optimizer_context(session, round_id)
 
@@ -952,7 +1058,10 @@ def get_improver_context(round_id: str, session: DbSession) -> OptimizerContextR
     operation_id="update_improver_round_state",
 )
 def update_improver_round_state(
-    round_id: str, payload: UpdateRoundStateRequest, session: DbSession
+    round_id: str,
+    payload: UpdateRoundStateRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> ImprovementRoundDetail:
     """Update round stage, cost, or pending proposal; returns 409 if stopped."""
     return improvement.update_round_state(session, round_id, payload, db._WRITE_LOCK)
@@ -966,6 +1075,7 @@ def record_proposal_decision(
     round_id: str,
     proposal_id: int,
     payload: DecideProposalRequest,
+    _agent: RequireAgentKey,
     session: DbSession,
 ) -> ImprovementRoundDetail:
     """Record proposal approval/rejection right before resuming the improver."""
@@ -979,7 +1089,10 @@ def record_proposal_decision(
     operation_id="check_improver_eval_budget",
 )
 def check_improver_eval_budget(
-    round_id: str, payload: EvalBudgetCheckRequest, session: DbSession
+    round_id: str,
+    payload: EvalBudgetCheckRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> EvalBudgetCheckResponse:
     """Verify round is active and has enough remaining budget for an evaluation."""
     return improvement.check_round_budget(session, round_id, payload)
@@ -989,7 +1102,9 @@ def check_improver_eval_budget(
     "/api/improver/rounds/{round_id}/verdict",
     operation_id="apply_improver_verdict",
 )
-def apply_improver_verdict(round_id: str, session: DbSession) -> VerdictResponse:
+def apply_improver_verdict(
+    round_id: str, _agent: RequireAgentKey, session: DbSession
+) -> VerdictResponse:
     """Apply deterministic keep-or-roll-back verdict from held-out round evals."""
     return improvement.apply_round_verdict(session, round_id, db._WRITE_LOCK)
 
@@ -999,7 +1114,10 @@ def apply_improver_verdict(round_id: str, session: DbSession) -> VerdictResponse
     operation_id="stop_improver_round_internal",
 )
 def stop_improver_round_internal(
-    round_id: str, payload: RejectProposalRequest, session: DbSession
+    round_id: str,
+    payload: RejectProposalRequest,
+    _agent: RequireAgentKey,
+    session: DbSession,
 ) -> ImprovementRoundDetail:
     """Stop an improvement round internally (e.g. mid-eval spending limit cutoff)."""
     return improvement.stop_round(session, round_id, payload.reason, db._WRITE_LOCK)

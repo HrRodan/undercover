@@ -18,7 +18,13 @@ from agent import runner as agent_runner
 from agent import service as agent_service
 from backend import agent_client
 from backend.main import app as backend_app
-from backend.tests.auth_helpers import DANA_EMAIL, auth_headers, install_fake_jwks
+from backend.tests.auth_helpers import (
+    DANA_EMAIL,
+    agent_headers,
+    auth_headers,
+    install_fake_jwks,
+    install_test_api_key,
+)
 
 
 class MultiOutcomeStubModel(GenericFakeChatModel):
@@ -86,8 +92,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "runs_test.db"))
     monkeypatch.setenv("UNDERCOVER_INCLUDE_EXTRA_TIERS", "0")
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     monkeypatch.setattr(agent_main, "backend", lambda: TestClient(backend_app))
-    return TestClient(backend_app)
+    return TestClient(
+        backend_app, headers={**agent_headers(), **auth_headers(DANA_EMAIL)}
+    )
 
 
 def test_start_dispatch_backend_proxy_status_codes(

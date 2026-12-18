@@ -5,15 +5,18 @@ from typing import Any
 import httpx
 
 from agent.config import get_agent_config
+from agent.tools import apply_api_key_header
 
 _IMPROVER_HTTP_TIMEOUT = 60.0
 
 
 def get_improver_client() -> httpx.Client:
     """Create a fresh httpx.Client targeting the configured UnderCover backend."""
-    return httpx.Client(
-        base_url=get_agent_config().backend_url,
-        timeout=_IMPROVER_HTTP_TIMEOUT,
+    return apply_api_key_header(
+        httpx.Client(
+            base_url=get_agent_config().backend_url,
+            timeout=_IMPROVER_HTTP_TIMEOUT,
+        )
     )
 
 

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  AGENT_API_HEADERS,
   DANA_EMAIL,
   getAuthHeaders,
   LUKAS_EMAIL,
@@ -70,7 +71,7 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
     .toBe(true);
   await expect
     .poll(async () => {
-      const res = await request.get("/api/claims/CLM-1001");
+      const res = await request.get("/api/claims/CLM-1001", { headers });
       const data = (await res.json()) as { status: string };
       return data.status;
     })
@@ -78,6 +79,7 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
 
   // Record an over-limit approval on CLM-1003 + Inbox item; verify direct payment is blocked (409)
   const overLimitDec = await request.post("/api/claims/CLM-1003/decision", {
+    headers: AGENT_API_HEADERS,
     data: {
       decision: "approve",
       payout: 3750.0,
@@ -89,11 +91,15 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
   expect(overLimitDec.status()).toBe(200);
   expect(
     (
-      await request.post("/api/claims/CLM-1003/pay", { data: { amount: 3750 } })
+      await request.post("/api/claims/CLM-1003/pay", {
+        headers: AGENT_API_HEADERS,
+        data: { amount: 3750 },
+      })
     ).status(),
   ).toBe(409);
 
   await request.post("/api/claims/CLM-1003/inbox", {
+    headers: AGENT_API_HEADERS,
     data: {
       kind: "approval",
       prompt_title: "Approve payout for CLM-1003 ($3,750.00)",
@@ -106,6 +112,7 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
 
   // Also queue an Agent Question on CLM-1005
   await request.post("/api/claims/CLM-1005/inbox", {
+    headers: AGENT_API_HEADERS,
     data: {
       kind: "question",
       prompt_title: "Agent question on CLM-1005",
@@ -181,12 +188,18 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
   // Simulate resumed agent issuing payment twice -> idempotent single row in Payouts Ledger
   expect(
     (
-      await request.post("/api/claims/CLM-1003/pay", { data: { amount: 3750 } })
+      await request.post("/api/claims/CLM-1003/pay", {
+        headers: AGENT_API_HEADERS,
+        data: { amount: 3750 },
+      })
     ).status(),
   ).toBe(200);
   expect(
     (
-      await request.post("/api/claims/CLM-1003/pay", { data: { amount: 3750 } })
+      await request.post("/api/claims/CLM-1003/pay", {
+        headers: AGENT_API_HEADERS,
+        data: { amount: 3750 },
+      })
     ).status(),
   ).toBe(200);
 
@@ -207,7 +220,7 @@ test("displays 75-claim overview, multi-select parallel dispatch, Handler Inbox 
   await page.getByRole("button", { name: "Reset Claim" }).click();
   await expect
     .poll(async () => {
-      const res = await request.get("/api/payments");
+      const res = await request.get("/api/payments", { headers });
       const list = (await res.json()) as unknown[];
       return list.length;
     })

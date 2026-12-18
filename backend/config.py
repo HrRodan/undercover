@@ -79,6 +79,7 @@ class BackendConfig:
     openrouter_decisions_url: str
     judge_model: str
     model_name_override: str | None
+    api_key: str
 
 
 def _resolve_database_url() -> str | None:
@@ -157,4 +158,5 @@ def get_backend_config() -> BackendConfig:
         judge_model=os.getenv("JUDGE_MODEL", DEFAULT_JUDGE_MODEL).strip()
         or DEFAULT_JUDGE_MODEL,
         model_name_override=(os.getenv("MODEL_NAME", "").strip() or None),
+        api_key=os.getenv("UNDERCOVER_API_KEY", "").strip(),
     )

@@ -12,8 +12,10 @@ from backend.tests.auth_helpers import (
     LUKAS_EMAIL,
     MARCUS_EMAIL,
     PRIYA_EMAIL,
+    agent_headers,
     auth_headers,
     install_fake_jwks,
+    install_test_api_key,
     make_test_token,
 )
 
@@ -23,6 +25,7 @@ def auth_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Return an isolated backend TestClient wired to the offline RSA JWKS stub."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "auth_test.db"))
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     monkeypatch.setattr(agent_client, "notify_run_claims", lambda _ids: True)
     monkeypatch.setattr(
         agent_client, "notify_resume_claim", lambda _cid, _payload: True
@@ -60,7 +63,12 @@ def auth_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 def test_handlers_permissions_seeded_correctly(auth_client: TestClient) -> None:
     """Verify Marcus Oyelaran and Priya Raman cannot approve over-limit payouts."""
-    handlers = {h["handler_id"]: h for h in auth_client.get("/api/handlers").json()}
+    handlers = {
+        h["handler_id"]: h
+        for h in auth_client.get(
+            "/api/handlers", headers=auth_headers(DANA_EMAIL)
+        ).json()
+    }
     assert handlers["HND-01"]["can_approve_over_limit"] is True
     assert handlers["HND-02"]["can_approve_over_limit"] is False
     assert handlers["HND-03"]["can_approve_over_limit"] is False
@@ -162,6 +170,7 @@ def test_over_limit_sign_off_refused_for_marcus_and_priya_allowed_for_dana(
     """Verify Marcus & Priya get 403 on over-limit sign-off while Dana/Lukas succeed."""
     auth_client.post(
         "/api/claims/CLM-1003/decision",
+        headers=agent_headers(),
         json={
             "decision": "approve",
             "payout": 3750.0,
@@ -171,6 +180,7 @@ def test_over_limit_sign_off_refused_for_marcus_and_priya_allowed_for_dana(
     )
     inbox_item = auth_client.post(
         "/api/claims/CLM-1003/inbox",
+        headers=agent_headers(),
         json={
             "kind": "approval",
             "prompt_title": "Approve $3,750.00",
@@ -228,4 +238,113 @@ def test_over_limit_sign_off_refused_for_marcus_and_priya_allowed_for_dana(
             headers=auth_headers(LUKAS_EMAIL),
         ).status_code
         == 200
+    )
+
+
+def test_agent_api_key_access_control_matrix(auth_client: TestClient) -> None:
+    """Verify agent-only, shared-read, and handler-action auth enforcement."""
+    # Health stays open with no credentials
+    assert auth_client.get("/api/health").status_code == 200
+
+    # Agent-only route: no key -> 401, wrong key -> 401, handler JWT -> 401, key -> 200
+    step_payload = {"message": "Checking claim"}
+    assert (
+        auth_client.post("/api/claims/CLM-1001/steps", json=step_payload).status_code
+        == 401
+    )
+    assert (
+        auth_client.post(
+            "/api/claims/CLM-1001/steps",
+            json=step_payload,
+            headers={"X-API-Key": "wrong-key-value"},
+        ).status_code
+        == 401
+    )
+    assert (
+        auth_client.post(
+            "/api/claims/CLM-1001/steps",
+            json=step_payload,
+            headers=auth_headers(DANA_EMAIL),
+        ).status_code
+        == 401
+    )
+    assert (
+        auth_client.post(
+            "/api/claims/CLM-1001/steps",
+            json=step_payload,
+            headers=agent_headers(),
+        ).status_code
+        == 200
+    )
+
+    # Shared read: neither -> 401, wrong key -> 401, key -> 200, handler JWT -> 200
+    assert auth_client.get("/api/claims/CLM-1001").status_code == 401
+    assert (
+        auth_client.get(
+            "/api/claims/CLM-1001", headers={"X-API-Key": "wrong-key"}
+        ).status_code
+        == 401
+    )
+    assert (
+        auth_client.get("/api/claims/CLM-1001", headers=agent_headers()).status_code
+        == 200
+    )
+    assert (
+        auth_client.get(
+            "/api/claims/CLM-1001", headers=auth_headers(DANA_EMAIL)
+        ).status_code
+        == 200
+    )
+
+    # Handler-only reads and actions refuse an API key without a handler JWT
+    handler_only = [
+        ("GET", "/api/settings", None),
+        ("GET", "/api/payments", None),
+        ("GET", "/api/handlers", None),
+        ("POST", "/api/claims/CLM-1003/sign-off", {"note": "key only"}),
+        ("POST", "/api/dispatches/start", {"concurrency": 3, "max_claims": 5}),
+        (
+            "POST",
+            "/api/evaluations/start",
+            {"dataset": "eval", "tiny_only": True, "concurrency": 5},
+        ),
+        ("POST", "/api/improvement/rounds/start", None),
+        ("POST", "/api/config-versions/1/rollback", {"reason": "key only"}),
+    ]
+    for method, url, payload in handler_only:
+        res = auth_client.request(method, url, json=payload, headers=agent_headers())
+        assert res.status_code == 401, f"Expected 401 for key-only {method} {url}"
+
+
+def test_backend_without_api_key_allows_handlers_and_blocks_agent(
+    auth_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When UNDERCOVER_API_KEY is unset, handlers still work and agent routes 401."""
+    monkeypatch.delenv("UNDERCOVER_API_KEY", raising=False)
+
+    assert auth_client.get("/api/health").status_code == 200
+    assert (
+        auth_client.get("/api/claims", headers=auth_headers(DANA_EMAIL)).status_code
+        == 200
+    )
+    assert (
+        auth_client.get("/api/handlers", headers=auth_headers(DANA_EMAIL)).status_code
+        == 200
+    )
+    assert auth_client.get("/api/claims", headers=agent_headers()).status_code == 401
+    assert (
+        auth_client.post(
+            "/api/claims/CLM-1001/steps",
+            json={"message": "Should fail"},
+            headers=agent_headers(),
+        ).status_code
+        == 401
+    )
+    assert (
+        auth_client.post(
+            "/api/claims/CLM-1001/steps",
+            json={"message": "Should fail"},
+            headers={"X-API-Key": ""},
+        ).status_code
+        == 401
     )

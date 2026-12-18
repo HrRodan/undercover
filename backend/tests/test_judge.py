@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from backend import db, judge
 from backend.main import app
+from backend.tests.auth_helpers import agent_headers, install_test_api_key
 
 
 def _make_response(
@@ -193,9 +194,10 @@ def test_score_evaluation_persists_grades_excludes_ungraded_and_separates_judge_
     """Scoring persists grades, excludes ungraded from avg, separates judge cost."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "judge_eval.db"))
     monkeypatch.delenv("MODEL_NAME", raising=False)
+    install_test_api_key(monkeypatch)
     db.init_db()
 
-    client = TestClient(app)
+    client = TestClient(app, headers=agent_headers())
     prep = client.post(
         "/api/evaluations/prepare",
         json={

@@ -10,8 +10,10 @@ from backend.main import app
 from backend.tests.auth_helpers import (
     DANA_EMAIL,
     MARCUS_EMAIL,
+    agent_headers,
     auth_headers,
     install_fake_jwks,
+    install_test_api_key,
 )
 
 
@@ -20,12 +22,15 @@ def cfg_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Return an isolated backend TestClient with fake JWKS auth."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "cfg_versions.db"))
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     return TestClient(app)
 
 
 def test_seed_v1_config_and_score_free_agent_endpoint(cfg_client: TestClient) -> None:
     """Verify v1 config/recipe seed and agent runtime endpoint exposes zero scores."""
-    versions = cfg_client.get("/api/config-versions").json()
+    dana = auth_headers(DANA_EMAIL)
+    agent_hdrs = agent_headers()
+    versions = cfg_client.get("/api/config-versions", headers=dana).json()
     assert len(versions) == 1
     v1 = versions[0]
     assert v1["version"] == 1
@@ -34,7 +39,7 @@ def test_seed_v1_config_and_score_free_agent_endpoint(cfg_client: TestClient) ->
     assert v1["reasoning_effort"] == "low"
     assert v1["held_out_scores"] is None
 
-    runtime = cfg_client.get("/api/agent/config/active").json()
+    runtime = cfg_client.get("/api/agent/config/active", headers=agent_hdrs).json()
     assert set(runtime.keys()) == {
         "version",
         "instructions",
@@ -45,11 +50,11 @@ def test_seed_v1_config_and_score_free_agent_endpoint(cfg_client: TestClient) ->
     assert runtime["model"] == "openai/gpt-6-luna"
     assert runtime["reasoning_effort"] == "low"
 
-    runtime_v1 = cfg_client.get("/api/agent/config/1").json()
+    runtime_v1 = cfg_client.get("/api/agent/config/1", headers=agent_hdrs).json()
     assert runtime_v1 == runtime
-    assert cfg_client.get("/api/agent/config/99").status_code == 404
+    assert cfg_client.get("/api/agent/config/99", headers=agent_hdrs).status_code == 404
 
-    recipes = cfg_client.get("/api/improvement/recipes").json()
+    recipes = cfg_client.get("/api/improvement/recipes", headers=dana).json()
     assert len(recipes) == 1
     assert recipes[0]["version"] == 1
     assert "read_results" in recipes[0]["content"]
@@ -98,7 +103,8 @@ def test_version_diff_manual_rollback_and_permissions(cfg_client: TestClient) ->
         session_gen.close()
 
     # Diff v1 -> v2 captures model change, reasoning change, and added line
-    diff_res = cfg_client.get("/api/config-versions/diff/1/2")
+    dana = auth_headers(DANA_EMAIL)
+    diff_res = cfg_client.get("/api/config-versions/diff/1/2", headers=dana)
     assert diff_res.status_code == 200
     diff_body = diff_res.json()
     assert diff_body["model_changed"] is True
@@ -112,7 +118,7 @@ def test_version_diff_manual_rollback_and_permissions(cfg_client: TestClient) ->
     )
 
     # Recipe diff v1 -> v2 works cleanly
-    rec_diff = cfg_client.get("/api/improvement/recipes/diff/1/2")
+    rec_diff = cfg_client.get("/api/improvement/recipes/diff/1/2", headers=dana)
     assert rec_diff.status_code == 200
     assert rec_diff.json()["diff"]["added_lines"] >= 1
 
@@ -156,7 +162,12 @@ def test_version_diff_manual_rollback_and_permissions(cfg_client: TestClient) ->
     )
 
     # Rollback audit list returns the event
-    rollbacks = cfg_client.get("/api/config-versions/rollbacks").json()
+    rollbacks = cfg_client.get("/api/config-versions/rollbacks", headers=dana).json()
     assert len(rollbacks) == 1
     assert rollbacks[0]["reason"] == "Latency regression on v2"
-    assert cfg_client.get("/api/agent/config/active").json()["version"] == 1
+    assert (
+        cfg_client.get("/api/agent/config/active", headers=agent_headers()).json()[
+            "version"
+        ]
+        == 1
+    )

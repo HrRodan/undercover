@@ -14,6 +14,7 @@ from agent import main
 from agent import tools as agent_tools
 from agent.config import get_agent_config
 from backend.main import app
+from backend.tests.auth_helpers import agent_headers, install_test_api_key
 
 
 class StubModel(GenericFakeChatModel):
@@ -28,8 +29,9 @@ class StubModel(GenericFakeChatModel):
 def isolated_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Configure an isolated SQLite database and patch agent.main.backend."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "agent_test.db"))
+    install_test_api_key(monkeypatch)
     monkeypatch.setattr(main, "backend", lambda: TestClient(app))
-    return TestClient(app)
+    return TestClient(app, headers=agent_headers())
 
 
 def test_minimal_claim_agent_toolset(isolated_backend: TestClient) -> None:

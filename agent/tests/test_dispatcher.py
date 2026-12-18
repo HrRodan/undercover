@@ -20,6 +20,13 @@ from agent import checkpointer as cp_mod
 from agent import dispatcher
 from agent import main as agent_main
 from backend.main import app
+from backend.tests.auth_helpers import (
+    DANA_EMAIL,
+    agent_headers,
+    auth_headers,
+    install_fake_jwks,
+    install_test_api_key,
+)
 
 
 class StubModel(GenericFakeChatModel):
@@ -48,8 +55,10 @@ def _decision_msg(decision: str, payout: float, reason: str) -> AIMessage:
 def isolated_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Provide an isolated SQLite DB wired into agent.main.backend."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "dispatcher_test.db"))
+    install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     monkeypatch.setattr(agent_main, "backend", lambda: TestClient(app))
-    return TestClient(app)
+    return TestClient(app, headers={**agent_headers(), **auth_headers(DANA_EMAIL)})
 
 
 def test_new_checkpointer_returns_distinct_postgres_savers_on_shared_pool(

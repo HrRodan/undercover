@@ -18,8 +18,10 @@ from backend.tests.auth_helpers import (
     ELENA_EMAIL,
     MARCUS_EMAIL,
     PRIYA_EMAIL,
+    agent_headers,
     auth_headers,
     install_fake_jwks,
+    install_test_api_key,
 )
 
 
@@ -36,11 +38,12 @@ def isolated_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestCli
     """Configure an isolated SQLite DB and patch agent.main.backend."""
     monkeypatch.setenv("UNDERCOVER_DB_PATH", str(tmp_path / "durable_test.db"))
     install_fake_jwks(monkeypatch)
+    install_test_api_key(monkeypatch)
     monkeypatch.setattr(main, "backend", lambda: TestClient(app))
     monkeypatch.setattr(
         agent_client, "notify_resume_claim", lambda _cid, _payload: True
     )
-    return TestClient(app)
+    return TestClient(app, headers={**agent_headers(), **auth_headers(DANA_EMAIL)})
 
 
 def _decision_msg(
